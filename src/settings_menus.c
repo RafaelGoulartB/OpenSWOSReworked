@@ -32,6 +32,7 @@
 #include "menu_system.h"
 #include "platform_sdl.h"
 #include "swos_settings.h"
+#include "realistic.h"
 #include "dos_mode.h"
 #include "dos_sound.h"
 #include "dos_music.h"
@@ -165,6 +166,7 @@ typedef struct {
     void (*show)(char *out, int32_t cap);
     void (*change)(int32_t dir);            /* +1: fire or right, -1: left */
     uint16_t    labelColor;                 /* its label's background, kLabel* (0: the page's grey) */
+    MenuEntryFn slider;                     /* optional track beside a right-aligned value */
 } Row;
 
 /* A label's background (settingsPage.json's labels are grey, 7): CONTROLS tells player 1's rows
@@ -233,6 +235,10 @@ static void settingsPage_OnInit(void)
     for (i = 0; i < n; i++) {
         const int32_t value = Page_label0 + 2 * i + 1;
         nav(value, i ? value - 2 : -1, i + 1 < n ? value + 2 : Page_exit);
+        MenuEntry *e = entry_at(value);
+        e->afterDrawCb = s_page->rows[i].slider;
+        if (e->afterDrawCb) e->stringFlags |= 0x4000;
+        else e->stringFlags &= ~0x4000;
     }
     nav(Page_exit, n ? Page_label0 + 2 * n - 1 : -1, -1);
     page_refresh();
@@ -529,7 +535,7 @@ _Static_assert(sizeof k_controlRows / sizeof k_controlRows[0] <= kRows, "a setti
 
 /* ===================================================================== VIDEO */
 
-static PlatformInitOptions s_none;      /* (no options published: nothing to show, nothing kept) */
+static PlatformInitOptions s_none = { .pass_power = REAL_PASS_POWER_DEFAULT, .pass_line = 1 };
 static PlatformInitOptions *O(void) { return g_arcadeOpts ? g_arcadeOpts : &s_none; }
 
 static void winmode_show(char *o, int32_t c)
@@ -891,6 +897,33 @@ static void style_change(int32_t dir)
         note("OFFLINE ONLY. DOUBLE TAP A DIRECTION TO SPRINT");
 }
 
+static void assist_show(char *o, int32_t c)
+{
+    int degrees = O()->pass_assist;
+    if (degrees) snprintf(o, (size_t)c, "+/- %d DEG", degrees);
+    else snprintf(o, (size_t)c, "OFF (MANUAL)");
+}
+static void assist_change(int32_t dir)
+{
+    Settings_StepPassAssist(O(), g_arcadeIniPath, dir);
+    note("REALISTIC ONLY. HOLD A TO PASS. B TO SHOOT");
+}
+
+static void power_show(char *o, int32_t c) { snprintf(o, (size_t)c, "%d%%", O()->pass_power); }
+static void power_change(int32_t dir)
+{
+    Settings_StepPassPower(O(), g_arcadeIniPath, dir);
+    note("REALISTIC PASS SPEED. DEFAULT 110%");
+}
+static void power_slider(MenuEntry *e)
+{
+    int x = e->x + 6, y = e->y + e->dwHeight / 2;
+    int pos = Realistic_PassPowerOffset(O()->pass_power, 84);
+    DrawMenuItemBackground(3, x, y - 1, 84, 3);
+    if (pos) DrawMenuItemBackground(14, x, y - 1, pos, 3);
+    DrawMenuItemBackground(2, x + pos - 1, y - 3, 3, 7);
+}
+
 static void viewer_apply(void)
 {
     extern void ReplayV2_ViewerConfigure(int32_t overlay, int32_t halfSpeed);
@@ -1035,6 +1068,8 @@ static void bgpads_change(int32_t dir)
 
 static const Row k_gameplayRows[] = {
     { "GAME STYLE",              style_show,    style_change },
+    { "REALISTIC PASS ASSIST",   assist_show,   assist_change },
+    { "REALISTIC PASS POWER",    power_show,    power_change, .slider = power_slider },
     { "AUTO SAVE REPLAYS",       autosave_show, autosave_change },
     { "HIGHLIGHT DEFAULT SPEED", hlspeed_show,  hlspeed_change },
     { "FRAME INFO OVERLAY",      overlay_show,  overlay_change },
@@ -1158,6 +1193,14 @@ static void names_change(int32_t d)
 }
 static void board_change(int32_t d)           { mod_setting_change("scoreboard", "corner", "top-left", k_corners, 4, d); }
 
+static void pass_line_show(char *o, int32_t c) { snprintf(o, (size_t)c, "%s", on_off(O()->pass_line)); }
+static void pass_line_change(int32_t dir)
+{
+    (void)dir;
+    Settings_TogglePassLine(O(), g_arcadeIniPath);
+    note("SHOW THE AIMING LINE WHILE CHARGING A PASS");
+}
+
 static const Row k_displayRows[] = {
     { "MENU OPACITY",       opacity_show,  opacity_change },
     { "PIXEL FILTER",       filter_show,   filter_change },
@@ -1170,6 +1213,7 @@ static const Row k_displayRows[] = {
     { "SCORE CLOCK",        clock_show,    clock_change },
     { "NAMES ONLINE",       names_show,    names_change },
     { "MOUSE POINTER",      pointer_show,  pointer_change },     /* (from CONTROLS: it has CALL BENCH twice) */
+    { "REALISTIC PASS LINE", pass_line_show, pass_line_change },
 };
 static const Page k_displayPage = { "DISPLAY OPTIONS", k_displayRows, (int32_t)(sizeof k_displayRows / sizeof k_displayRows[0]) };
 _Static_assert(sizeof k_displayRows / sizeof k_displayRows[0] <= kRows, "a settings page holds kRows rows at most");
@@ -1652,6 +1696,42 @@ int SettingsMenus_SelfTest(void)
                                          &k_displayPage, &k_rulesPage };
     int fails = 0;
     SettingsMenus_Init();
+    {
+        /* Exercise the actual row without writing a player's settings. */
+        int saved = O()->pass_assist;
+        const char *path = g_arcadeIniPath;
+        g_arcadeIniPath = NULL;
+        O()->pass_assist = 10;
+        assist_change(1);
+        char v[kValueLen];
+        assist_show(v, sizeof v);
+        if (O()->pass_assist != 0 || strcmp(v, "OFF (MANUAL)")) fails++;
+        assist_change(-1);
+        assist_show(v, sizeof v);
+        if (O()->pass_assist != 10 || strcmp(v, "+/- 10 DEG")) fails++;
+        O()->pass_assist = saved;
+        saved = O()->pass_power;
+        O()->pass_power = REAL_PASS_POWER_DEFAULT;
+        power_show(v, sizeof v);
+        if (strcmp(v, "110%") || Realistic_PassPowerOffset(O()->pass_power, 84) != 42) fails++;
+        power_change(-1);
+        if (O()->pass_power != 105) fails++;
+        for (int i = 0; i < 20; i++) power_change(1);
+        if (O()->pass_power != 140 || Realistic_PassPowerOffset(O()->pass_power, 84) != 84) fails++;
+        for (int i = 0; i < 20; i++) power_change(-1);
+        if (O()->pass_power != 80 || Realistic_PassPowerOffset(O()->pass_power, 84) != 0) fails++;
+        O()->pass_power = saved;
+        saved = O()->pass_line;
+        O()->pass_line = 1;
+        pass_line_change(-1);
+        pass_line_show(v, sizeof v);
+        if (strcmp(v, "OFF")) fails++;
+        pass_line_change(1);
+        pass_line_show(v, sizeof v);
+        if (strcmp(v, "ON")) fails++;
+        O()->pass_line = saved;
+        g_arcadeIniPath = path;
+    }
     for (size_t p = 0; p < sizeof pages / sizeof pages[0]; p++) {
         if (pages[p]->count > kRows) {
             fprintf(stderr, "[settings-selftest] FAIL: %s has %d rows, the page %d\n",

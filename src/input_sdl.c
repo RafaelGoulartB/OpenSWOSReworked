@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "realistic.h"
 #include "match_step.h"   /* MatchStep_LocalBenchButton: the DOS second button */
 #include "dos_mode.h"     /* _gDosGameplay */
 #include "swos_io.h"      /* swos_user_dir: gamecontrollerdb.txt in the game folder */
@@ -449,6 +450,7 @@ static int sample_fire(int level, int withPad, uint8_t *evidence)
  * (e.g. season-end menu chains, future auto-advance pauses) can bail
  * early. Independent of fire so it doesn't interfere with menu select. */
 static int s_kbd_skip;
+static int s_shotKey[2];
 volatile uint16_t _pauseSkipRequested;
 /* Set during the season-end / catch-up transition (_Career_AdvanceToNextSeason_
  * UpdateCompetitions). While set there is no live interactive match on screen —
@@ -476,6 +478,7 @@ static SDL_GameController *s_dev_gc[INPUTSDL_MAX_DEVICES];
 static SDL_Joystick       *s_dev_raw[INPUTSDL_MAX_DEVICES];  /* one of gc[i] / raw[i] is set */
 static SDL_JoystickID      s_dev_id[INPUTSDL_MAX_DEVICES];   /* for matching DEVICEREMOVED */
 static int                 s_player_dev[INPUTSDL_NUM_PADS] = { -1, -1 };
+static int                 s_shotPad[INPUTSDL_MAX_DEVICES];
 static int                 s_intro_claim;                     /* the intro is on screen */
 static int                 s_frames;                          /* PostFrame calls, for the test knobs */
 
@@ -833,7 +836,8 @@ void InputSDL_FormatPadConfig(char *out, int cap)
 /* The stick, its cut-offs applied: each half of each axis scaled so that its own cut-off
  * lands on [input] stick_deadzone's radius, then the eight-way reading below as ever. All
  * four at 0 (or at the dead zone itself) is the reading before cut-offs existed. */
-static void stick_directions(int32_t ax, int32_t ay, int *_up, int *_down, int *left, int *right);
+static void stick_directions(int32_t ax, int32_t ay, RealisticInput *input,
+                             int *_up, int *_down, int *left, int *right);
 static int32_t s_stickDeadzone;
 
 /* STICK on a stick's values (32-bit: -(-32768) does not fit a Sint16). */
@@ -866,7 +870,7 @@ static void dirs_turn_or(const PadConfig *c, int up, int down, int l, int r,
     if (r)    *right = 1;
 }
 
-static void stick_directions_cut(const PadConfig *c, int32_t ax, int32_t ay,
+static void stick_directions_cut(const PadConfig *c, int32_t ax, int32_t ay, RealisticInput *input,
                                  int *_up, int *_down, int *left, int *right)
 {
     stick_turn(c, &ax, &ay);
@@ -877,7 +881,7 @@ static void stick_directions_cut(const PadConfig *c, int32_t ax, int32_t ay,
         if (c->cut[l])
             ay = (int32_t)((int64_t)ay * s_stickDeadzone / (32768 * c->cut[l] / 100));
     }
-    stick_directions(ax, ay, _up, _down, left, right);
+    stick_directions(ax, ay, input, _up, _down, left, right);
 }
 
 /* A shoulder button or a stick click (SWOS 2020's processEvent list): with DISABLE SHOULDER
@@ -968,7 +972,8 @@ void InputSDL_DeviceLabel(int d, char *out, int cap)
         snprintf(out, (size_t)cap, "%s", nm);
 }
 
-static void read_device_state(int d, int *_up, int *_down, int *left, int *right, int *_fire, int *skip);
+static void read_device_state(int d, int *_up, int *_down, int *left, int *right,
+                              int *_fire, int *skip, RealisticInput *input);
 
 /* NAME / GUID / ID / BUTTONS / AXES / POWER / RAW X / RAW Y, and the directions it reads now. */
 void InputSDL_DeviceInfo(int d, char guid[33], int *id, int *buttons, int *axes, const char **power,
@@ -998,7 +1003,7 @@ void InputSDL_DeviceInfo(int d, char guid[33], int *id, int *buttons, int *axes,
     }
     {   /* (what the game reads from it: the stick, the d-pad or hat, STICK applied) */
         int fire = 0;
-        read_device_state(d, &up, &down, &left, &right, &fire, NULL);
+        read_device_state(d, &up, &down, &left, &right, &fire, NULL, NULL);
     }
     dirs[0] = up; dirs[1] = down; dirs[2] = left; dirs[3] = right;
 }
@@ -1623,6 +1628,10 @@ void InputSDL_HandleEvent(const SDL_Event *e)
             s_p2down[act] = 1;
             break;
         }
+        if (Realistic_Live() && !_gTextInputActive && !e->key.repeat) {
+            if (e->key.keysym.sym == SDLK_x) s_shotKey[0] = 1;
+            if (s_p2kbd_on && e->key.keysym.sym == SDLK_e) s_shotKey[1] = 1;
+        }
         int a = sdl_to_amiga(e->key.keysym.sym);
         /* Arrow keys drive joy1Dat directly (s_kbd_up/down/left/right
          * below) so we DON'T also push their Amiga scancodes into
@@ -1802,6 +1811,8 @@ void InputSDL_HandleEvent(const SDL_Event *e)
         const int bd = dev_find_instance(e->cbutton.which);
         const int bFire = bd >= 0 ? cfg_button(bd, dev_cfg(bd), 0) : -1;
         const int bBench = bd >= 0 ? cfg_button(bd, dev_cfg(bd), 1) : -1;
+        if (Realistic_Live() && bd >= 0 && e->cbutton.button == (bFire == 1 ? 0 : 1))
+            s_shotPad[bd] = 1;
         if ((bFire >= 0 ? e->cbutton.button == bFire
                         : e->cbutton.button == SDL_CONTROLLER_BUTTON_A || e->cbutton.button == SDL_CONTROLLER_BUTTON_B) &&
             s_player_dev[0] >= 0 && s_dev_gc[s_player_dev[0]] && s_dev_id[s_player_dev[0]] == e->cbutton.which)
@@ -1913,13 +1924,19 @@ void InputSDL_SetStickDeadzone(int percent)
     s_stickDeadzone = 32768 * percent / 100;
 }
 
-static void stick_directions(int32_t ax, int32_t ay, int *_up, int *_down, int *left, int *right)
+static void stick_directions(int32_t ax, int32_t ay, RealisticInput *input,
+                             int *_up, int *_down, int *left, int *right)
 {
     const int64_t mx = ax < 0 ? -(int64_t)ax : ax, my = ay < 0 ? -(int64_t)ay : ay;
     int horizontal, vertical;
 
     if (mx * mx + my * my < (int64_t)s_stickDeadzone * s_stickDeadzone)
         return;
+    if (input) {
+        input->x = ax;
+        input->y = ay;
+    }
+    if (!_up) return; /* generic web pads already supplied movement bits */
     horizontal = mx * 10000 > my * 4142;     /* not within 22.5 degrees of straight up/down */
     vertical   = my * 10000 > mx * 4142;     /* not within 22.5 degrees of straight left/right */
     if (horizontal) { if (ax < 0) *left = 1; else *right = 1; }
@@ -1936,7 +1953,7 @@ static void stick_directions(int32_t ax, int32_t ay, int *_up, int *_down, int *
  * on a converter, both fine on the desktop build). So for such a pad: axes 0/1 as a stick, any
  * axis seen resting above 1 as a hat, any button as fire -- the desktop's raw path. Bits: 1 up,
  * 2 down, 4 left, 8 right, 16 fire; -1 a standard pad (SDL's mapping is right), -2 not found. */
-EM_JS(int, web_pad_bits, (const char *idPtr, int nth), {
+EM_JS(int, web_pad_bits, (const char *idPtr, int nth, int32_t *axes), {
     const id = UTF8ToString(idPtr);
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const hats = (Module.swosHatAxes = Module.swosHatAxes || {});
@@ -1963,6 +1980,7 @@ EM_JS(int, web_pad_bits, (const char *idPtr, int nth), {
                 const dirs = [1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4];
                 bits |= dirs[step];
             } else if (a < 2) {                              /* the stick */
+                if (axes) HEAP32[(axes >> 2) + a] = Math.round(v * 32767);
                 if (v < -0.5) bits |= a ? 1 : 4;
                 if (v > 0.5) bits |= a ? 2 : 8;
             }
@@ -1981,7 +1999,7 @@ EM_JS(int, web_pad_bits, (const char *idPtr, int nth), {
  * "skip auto-advance pause" feature, independent of fire. */
 static void read_device_state(int d,
                               int *_up, int *_down, int *left, int *right,
-                              int *_fire, int *skip)
+                              int *_fire, int *skip, RealisticInput *input)
 {
     SDL_GameController *pad;
     SDL_Joystick *raw;
@@ -1990,6 +2008,9 @@ static void read_device_state(int d,
         return;
     pad = s_dev_gc[d];
     raw = s_dev_raw[d];
+    const PadConfig *cfg = dev_cfg(d);
+    const int cfgFire = cfg_button(d, cfg, 0), cfgBench = cfg_button(d, cfg, 1);
+    if (input) input->shot = s_shotPad[d] || dev_button(d, cfgFire == 1 ? 0 : 1);
 
 #ifdef SWOS_WASM_BUILD
     {   /* (a pad the browser does not map as standard: read as the desktop reads a raw one) */
@@ -2003,23 +2024,31 @@ static void read_device_state(int d,
             if (ne && strcmp(ne, nm) == 0)
                 nth++;
         }
-        bits = nm ? web_pad_bits(nm, nth) : -2;
+        int32_t axes[2] = {0};
+        bits = nm ? web_pad_bits(nm, nth, input ? axes : NULL) : -2;
         if (bits >= 0) {
-            dirs_turn_or(dev_cfg(d), (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
+            dirs_turn_or(cfg, (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
                          _up, _down, left, right);
-            if (bits & 16) *_fire = 1;
+            if (input) {
+                /* Keep the adapter's old movement thresholds. A POV hat
+                 * is digital and must never turn into an analog axis. */
+                stick_directions_cut(cfg, axes[0], axes[1], input, NULL, NULL, NULL, NULL);
+                if (dev_button(d, cfgFire >= 0 ? cfgFire : 0) || input->shot) *_fire = 1;
+                if (pad)
+                    dirs_turn_or(cfg, dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_UP),
+                                 dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_DOWN),
+                                 dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_LEFT),
+                                 dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_RIGHT), _up, _down, left, right);
+            } else if (bits & 16) *_fire = 1;
             return;
         }
     }
 #endif
 
-    const PadConfig *cfg = dev_cfg(d);      /* CONTROLLER SETUP's, NULL: as it always was */
-    const int cfgFire = cfg_button(d, cfg, 0), cfgBench = cfg_button(d, cfg, 1);
-
     if (pad) {
         Sint16 ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
         Sint16 ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-        stick_directions_cut(cfg, ax, ay, _up, _down, left, right);
+        stick_directions_cut(cfg, ax, ay, input, _up, _down, left, right);
         dirs_turn_or(cfg, SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP),
                      SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN),
                      SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT),
@@ -2048,7 +2077,7 @@ static void read_device_state(int d,
         if (naxes >= 2) {
             Sint16 ax = SDL_JoystickGetAxis(raw, 0);
             Sint16 ay = SDL_JoystickGetAxis(raw, 1);
-            stick_directions_cut(cfg, ax, ay, _up, _down, left, right);
+            stick_directions_cut(cfg, ax, ay, input, _up, _down, left, right);
         }
         if (nhats >= 1) {
             Uint8 h = SDL_JoystickGetHat(raw, 0);
@@ -2069,28 +2098,36 @@ static void read_device_state(int d,
     }
 }
 
-/* Single-player drills have no pad assignment screen. Read the first pad
- * being used, including a device connected after the game was opened.
- * -1 means no device, 0 means connected and at rest. */
-int InputSDL_AnyPadControls(void)
+static int control_bits(int up, int down, int left, int right, int fire)
 {
+    return (up ? MATCH_UP : 0) | (down ? MATCH_DOWN : 0) | (left ? MATCH_LEFT : 0) |
+           (right ? MATCH_RIGHT : 0) | (fire ? MATCH_FIRE : 0);
+}
+
+/* Read one active device, including its axes. Prefer the pad actually
+ * pressing a button over another held stick. -1 means no pad. */
+int InputSDL_AnyPadControls(RealisticInput *input)
+{
+    static int held = -1;
     int state = -1;
+    *input = (RealisticInput){0};
+    if (held >= 0 && !dev_open(held)) held = -1;
     for (int d = 0; d < INPUTSDL_MAX_DEVICES; d++) {
-        if (!dev_open(d)) continue;
+        /* A different stick can't take over on the release frame. */
+        if (!dev_open(d) || (held >= 0 && held != d)) continue;
+        RealisticInput sample = {0};
         int up = 0, down = 0, left = 0, right = 0, fire = 0;
-        read_device_state(d, &up, &down, &left, &right, &fire, NULL);
-        /* Raw adapters normally use any button for fire. In the drill the
-         * other buttons have their own commands, even on generic web pads. */
-        fire = dev_button(d, 0) || dev_button(d, 1);
-        if (s_dev_gc[d]) {
-            up |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_UP);
-            down |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
-            left |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_LEFT);
-            right |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+        read_device_state(d, &up, &down, &left, &right, &fire, NULL, &sample);
+        /* The drill reserves X/Y/Start for its own commands. */
+        sample.shot = dev_button(d, 1);
+        fire = dev_button(d, 0) || sample.shot;
+        if (!fire && (state > 0 || input->x || input->y)) continue;
+        state = control_bits(up, down, left, right, fire);
+        *input = sample;
+        if (fire || held == d) {
+            held = fire ? d : -1;
+            break;
         }
-        state = (up ? MATCH_UP : 0) | (down ? MATCH_DOWN : 0) | (left ? MATCH_LEFT : 0) |
-                (right ? MATCH_RIGHT : 0) | (fire ? MATCH_FIRE : 0);
-        if (state) break;
     }
     return state;
 }
@@ -2098,9 +2135,9 @@ int InputSDL_AnyPadControls(void)
 /* The same for player `slot` (0 or 1): whichever device that player has. */
 static void read_pad_state(int slot,
                            int *_up, int *_down, int *left, int *right,
-                           int *_fire, int *skip)
+                           int *_fire, int *skip, RealisticInput *input)
 {
-    read_device_state(s_player_dev[slot], _up, _down, left, right, _fire, skip);
+    read_device_state(s_player_dev[slot], _up, _down, left, right, _fire, skip, input);
 }
 
 /* While the intro is on screen, a device other than player 1's that presses fire
@@ -2122,7 +2159,7 @@ static void intro_claim_poll(void)
         int old = s_player_dev[0];
         if (!dev_open(d) || d == old)
             continue;
-        read_device_state(d, &up, &down, &left, &right, &fire, NULL);
+        read_device_state(d, &up, &down, &left, &right, &fire, NULL, NULL);
         if (!fire)
             continue;
         if (s_player_dev[1] == d)
@@ -2193,6 +2230,8 @@ void InputSDL_ClearKeyState(void)
     s_kbd_up = s_kbd_down = s_kbd_left = s_kbd_right = s_kbd_fire = 0;
     s_kbd_held_up = s_kbd_held_down = s_kbd_held_left = s_kbd_held_right = 0;
     s_kbd_fire_keys = 0;
+    memset(s_shotKey, 0, sizeof s_shotKey);
+    memset(s_shotPad, 0, sizeof s_shotPad);
     s_fire_event = s_fire_event_pad = 0;    /* a press from before is not one in what comes next */
     memset(s_p2down, 0, sizeof s_p2down);
     s_kbd_skip = 0;
@@ -2296,7 +2335,7 @@ uint8_t InputSDL_LocalMatchControls(void)
         up = down = left = right = fire = 0;
         s_fire_event = s_fire_event_pad = 0;    /* (and no press latched to after it) */
     } else {
-        read_pad_state(0, &up, &down, &left, &right, &fire, &skip);
+        read_pad_state(0, &up, &down, &left, &right, &fire, &skip, NULL);
     }
     fire = sample_fire(fire, 1, &s_fire_evidence);
 
@@ -2464,14 +2503,17 @@ int InputSDL_SelfTest(void)
         EXPECT(strcmp(out, "03000000c82d00000090000011010000:1:3:40:0:0:30") == 0, "pad_config written back as read");
         memset(&c, 0, sizeof c);
         up = down = left = right = 0;
-        stick_directions_cut(&c, s_stickDeadzone + 400, 0, &up, &down, &left, &right);
+        RealisticInput aim = {0};
+        stick_directions_cut(&c, 100, -200, &aim, &up, &down, &left, &right);
+        EXPECT(!aim.x && !aim.y && !up && !right, "neutral stick leaves digital aiming available");
+        stick_directions_cut(&c, s_stickDeadzone + 400, 0, &aim, &up, &down, &left, &right);
         EXPECT(right && !left && !up && !down, "no cut-offs: just past the dead zone is RIGHT, as before");
         c.cut[0] = (uint8_t)(InputSDL_StickDeadzonePercent() + 20);
         up = down = left = right = 0;
-        stick_directions_cut(&c, s_stickDeadzone + 400, 0, &up, &down, &left, &right);
+        stick_directions_cut(&c, s_stickDeadzone + 400, 0, NULL, &up, &down, &left, &right);
         EXPECT(!right, "a higher x+ cut-off: the same push is not RIGHT yet");
         up = down = left = right = 0;
-        stick_directions_cut(&c, -(s_stickDeadzone + 400), 0, &up, &down, &left, &right);
+        stick_directions_cut(&c, -(s_stickDeadzone + 400), 0, NULL, &up, &down, &left, &right);
         EXPECT(left, "... and x- still has the dead zone: LEFT");
         /* STICK (issue 28): the optional 8th field, read and written back; an older line has none */
         EXPECT(InputSDL_ParsePadConfig("03009814830400000590000000000000:-1:-1:0:0:0:0:3;"
@@ -2483,15 +2525,18 @@ int InputSDL_SelfTest(void)
         memset(&c, 0, sizeof c);
         c.stick = PAD_STICK_FLIP_X | PAD_STICK_FLIP_Y;
         up = down = left = right = 0;
-        stick_directions_cut(&c, s_stickDeadzone + 400, -(s_stickDeadzone + 400), &up, &down, &left, &right);
+        stick_directions_cut(&c, s_stickDeadzone + 400, -(s_stickDeadzone + 400), NULL, &up, &down, &left, &right);
         EXPECT(left && down && !right && !up, "FLIP ALL: the stick right+up reads left+down");
         up = down = left = right = 0;
         dirs_turn_or(&c, 1, 0, 0, 1, &up, &down, &left, &right);
         EXPECT(down && left && !up && !right, "FLIP ALL: the d-pad up+right reads down+left");
         c.stick = PAD_STICK_SWAP | PAD_STICK_FLIP_X;
         up = down = left = right = 0;
-        stick_directions_cut(&c, 0, -(s_stickDeadzone + 400), &up, &down, &left, &right);
+        stick_directions_cut(&c, 1000, -30000, &aim, &up, &down, &left, &right);
         EXPECT(right && !left && !up && !down, "SWAP+L/R: the stick's up is X- after the swap, flipped: RIGHT");
+        EXPECT(aim.x == 30000 && aim.y == 1000, "the pass keeps both transformed axes within RIGHT");
+        stick_directions_cut(&c, 1100, -30000, &aim, &up, &down, &left, &right);
+        EXPECT(right && !up && !down && aim.y == 1100, "small adjustments survive in the same movement sector");
         up = down = left = right = 0;
         dirs_turn_or(&c, 1, 0, 0, 0, &up, &down, &left, &right);
         EXPECT(right && !left && !up && !down, "SWAP+L/R: the d-pad's up the same: RIGHT");
@@ -2593,6 +2638,8 @@ void InputSDL_PostFrame(void)
 
     /* Player 1: keyboard + pad 0 (combined), or the keyboard alone when split. The page's
      * on-screen controls count as the keyboard. */
+    const int realistic = Realistic_Live();
+    RealisticInput aim[2] = {0};
     int p1_up = s_kbd_up, p1_down = s_kbd_down, p1_left = s_kbd_left, p1_right = s_kbd_right;
     int p1_fire = s_kbd_fire;
     int skip = s_kbd_skip;
@@ -2601,7 +2648,7 @@ void InputSDL_PostFrame(void)
         const int keys = p1_up | p1_down | p1_left | p1_right | p1_fire;
         int pu = 0, pd = 0, pl = 0, pr = 0, pf = 0;
         if (!split)
-            read_pad_state(0, &pu, &pd, &pl, &pr, &pf, &skip);
+            read_pad_state(0, &pu, &pd, &pl, &pr, &pf, &skip, realistic ? &aim[0] : NULL);
         const int pad = pu | pd | pl | pr | pf;
         if (keys != pad)                        /* (the one pressed alone: the one in use) */
             s_p1KeyboardLast = keys;
@@ -2617,7 +2664,8 @@ void InputSDL_PostFrame(void)
      * keyboard single-player avoids hijacking arrow / fire keys when a P2 pad is
      * plugged in but unused. */
     int p2_up = 0, p2_down = 0, p2_left = 0, p2_right = 0, p2_fire = 0;
-    read_pad_state(split ? 0 : 1, &p2_up, &p2_down, &p2_left, &p2_right, &p2_fire, &skip);
+    read_pad_state(split ? 0 : 1, &p2_up, &p2_down, &p2_left, &p2_right, &p2_fire, &skip,
+                   realistic ? &aim[1] : NULL);
     if (s_p2kbd_on) {           /* P1 AND P2 ON KEYBOARD: player 2's keys too */
         p2_up |= s_p2down[BIND_UP];
         p2_down |= s_p2down[BIND_DOWN];
@@ -2626,6 +2674,14 @@ void InputSDL_PostFrame(void)
         p2_fire |= s_p2down[BIND_FIRE];
     }
 
+    if (realistic) {
+        aim[0].shot |= s_shotKey[0];
+        aim[1].shot |= s_shotKey[1];
+        Realistic_Sample(1, aim[0], control_bits(p1_up, p1_down, p1_left, p1_right, p1_fire));
+        Realistic_Sample(2, aim[1], control_bits(p2_up, p2_down, p2_left, p2_right, p2_fire));
+    }
+    memset(s_shotKey, 0, sizeof s_shotKey);
+    memset(s_shotPad, 0, sizeof s_shotPad);
     _pauseSkipRequested = (uint16_t)(skip ? 1 : 0);
 
     /* SWOS reads P1 from JOY1DAT (Amiga Port 1) and P2 from JOY0DAT

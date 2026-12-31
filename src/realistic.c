@@ -10,6 +10,9 @@
 #include "rollback_rig.h"
 #include "srp_resim.h"
 #include "math68k.h"
+#include "match_step.h"
+#include "platform_sdl.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +20,7 @@ extern int32_t CareerAutopilot_Active(void);
 extern int16_t _gameStatePl, _playingPenalties, _penalty, _playerHadBall, _inSubstitutesMenu;
 extern TeamGeneralInfo _topTeamData, _bottomTeamData, *_lastTeamPlayed;
 extern Sprite _ballSprite, *_lastPlayerPlayed;
+extern PlatformInitOptions *g_arcadeOpts;
 
 typedef struct {
     int effort, sprint, recover;
@@ -24,9 +28,22 @@ typedef struct {
 
 typedef struct {
     int previousDir, tapDir, tapWindow, dash;
-    int passWindow, passDir;
+    int passWindow, charge;
+    RealisticInput aim;
     Sprite *cover, *passReceiver;
 } Side;
+
+typedef struct {
+    RealisticInput last, release;
+    int down, pressed, released, shot;
+} Buttons;
+
+static Buttons buttons[2];
+static struct {
+    Sprite *passer;
+    int destX, destY;
+    double x, y;
+} flight;
 
 static int enabled;
 static Runner runners[2][11];
@@ -39,6 +56,7 @@ static struct {
 
 static const int xdir[8] = {0, 1, 1, 1, 0, -1, -1, -1};
 static const int ydir[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+static const double kPi = 3.141592653589793;
 
 static Runner *runner(const Sprite *p) { return &runners[p->teamNumber - 1][p->playerOrdinal - 1]; }
 static Side *side(const TeamGeneralInfo *t) { return &sides[t->teamNumber - 1]; }
@@ -74,6 +92,8 @@ void Realistic_Stop(void)
 {
     if (!enabled) return;
     release();
+    flight.passer = NULL;
+    memset(buttons, 0, sizeof buttons);
     memset(sides, 0, sizeof sides);
     for (int i = 0; i < 2; i++) {
         sides[i].previousDir = -1;
@@ -107,6 +127,175 @@ static void clearTarget(TeamGeneralInfo *team)
     team->passToPlayerPtr = NULL;
 }
 
+/* Sample at the input rate. Each team only polls every other frame, so hold
+ * onto a tap and the exact vector on release until that player's turn. */
+void Realistic_Sample(int player, RealisticInput input, int controls)
+{
+    Buttons *b = &buttons[player - 1];
+    int down = (controls & MATCH_FIRE) != 0;
+    if (!input.x && !input.y) {
+        input.x = !!(controls & MATCH_RIGHT) - !!(controls & MATCH_LEFT);
+        input.y = !!(controls & MATCH_DOWN) - !!(controls & MATCH_UP);
+    }
+    if (input.shot && !b->last.shot) b->shot = 1;
+    if (down && !b->down) b->pressed = 1;
+    if (!down && b->down) {
+        b->release = input.x || input.y ? input : b->last;
+        b->released = 1;
+    }
+    b->down = down;
+    b->last = input;
+}
+
+int Realistic_Fire(TeamGeneralInfo *team, int16_t *counter)
+{
+    Buttons *b = &buttons[team->playerNumber == 2];
+    Side *s = side(team);
+    int shot = b->shot, tap = b->pressed && b->released;
+    RealisticInput aim = b->released ? b->release : b->last;
+    b->pressed = b->released = b->shot = 0;
+    if (!s->passWindow) s->charge = 0;
+    if (team->resetControls || _inSubstitutesMenu || _ballSprite.z.s.i > 4 ||
+        (possession.team && possession.team != team) ||
+        (team->controlledPlayer && team->controlledPlayer->playerOrdinal == 1))
+        return 0;
+
+    team->quickFire = 0;
+    team->normalFire = shot;
+    if (shot || b->last.shot) {
+        s->passWindow = 0;
+        *counter = 0;
+    } else if (*counter > 0 || tap) {
+        s->charge = limit(*counter, 1, REAL_PASS_MAX_TICKS);
+        s->aim = aim;
+        team->quickFire = 1;
+        *counter = 0;
+    } else if (*counter < -REAL_PASS_MAX_TICKS) {
+        *counter = -REAL_PASS_MAX_TICKS;
+    }
+    return 1;
+}
+
+/* Use the actual ball-to-player vector, including fractional positions.
+ * atan2(|cross|, dot) works across north and rejects players behind us. */
+static Sprite *alignedPlayer(TeamGeneralInfo *team, Sprite *passer, double x, double y)
+{
+    int degrees = g_arcadeOpts ? g_arcadeOpts->pass_assist : REAL_PASS_DEFAULT;
+    if (!degrees) return NULL;
+    double best = degrees * (kPi / 180.0), nearest = 0;
+    Sprite *target = NULL;
+    for (int i = 0; i < 11; i++) {
+        Sprite *p = team->spritesTable[i];
+        if (p == passer || p->sentAway || p->playerState != PL_NORMAL) continue;
+        double dx = p->x.raw - _ballSprite.x.raw, dy = p->y.raw - _ballSprite.y.raw;
+        double dot = x * dx + y * dy;
+        if (dot <= 0) continue;
+        double error = atan2(fabs(x * dy - y * dx), dot);
+        double dist = dx * dx + dy * dy;
+        if (error > best || (target && error == best && dist >= nearest)) continue;
+        best = error;
+        nearest = dist;
+        target = p;
+    }
+    return target;
+}
+
+/* The guide and the kick resolve the same stick sample, facing and cone.
+ * Looking ahead must not nominate a receiver or change the ball. */
+typedef struct {
+    double x, y;
+    Sprite *target;
+} PassDirection;
+
+static PassDirection passDirection(TeamGeneralInfo *team, Sprite *player, RealisticInput aim)
+{
+    double x = aim.x, y = aim.y;
+    if (!x && !y) {
+        x = xdir[player->direction & 7];
+        y = ydir[player->direction & 7];
+    }
+    Sprite *target = alignedPlayer(team, player, x, y);
+    if (target) {
+        x = target->x.raw - _ballSprite.x.raw;
+        y = target->y.raw - _ballSprite.y.raw;
+    }
+    double length = sqrt(x * x + y * y);
+    return (PassDirection){x / length, y / length, target};
+}
+
+void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int))
+{
+    if (g_arcadeOpts && !g_arcadeOpts->pass_line) return;
+    TeamGeneralInfo *team = possession.team;
+    if (!Realistic_Live() || !team || !team->playerNumber || !outfielder(possession.player) ||
+        team->resetControls || _inSubstitutesMenu || _ballSprite.z.s.i > 4) return;
+    const Buttons *b = &buttons[team->playerNumber == 2];
+    if (!b->down || b->shot || b->last.shot) return;
+
+    PassDirection d = passDirection(team, possession.player, b->last);
+    /* Leave a gap at the ball. If aiming through the carrier, slide the
+     * line along the same ray until it clears the player and marker. */
+    int px = possession.player->x.s.i - _ballSprite.x.s.i;
+    int py = possession.player->y.s.i - _ballSprite.y.s.i + 2;
+    int start = 6;
+    for (int i = start; i <= start + 12; i++) {
+        double y = i * d.y - py;
+        if (fabs(i * d.x - px) <= 6 && y >= -25 && y <= 2) start = i + 1;
+    }
+
+    /* A single white stroke, one pixel wide at every angle. */
+    int x = (int)round(start * d.x), y = (int)round(start * d.y);
+    int dx = (int)round((start + 12) * d.x) - x, dy = (int)round((start + 12) * d.y) - y;
+    int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+    for (int i = 0; i <= steps; i++)
+        dot(bx + x + (int)round((double)i * dx / steps), by + y + (int)round((double)i * dy / steps));
+}
+
+int Realistic_Pass(TeamGeneralInfo *team, Sprite *player)
+{
+    if (!team->playerNumber || !outfielder(player)) return 0;
+    Side *s = side(team);
+    if (!s->charge) return 0;
+    Sprite *ball = &_ballSprite;
+    PassDirection d = passDirection(team, player, s->aim);
+    clearTarget(team);
+    if (d.target) {
+        team->passingBall = team->passingToPlayer = 1;
+        team->passToPlayerPtr = d.target;
+    }
+    flight.passer = player;
+    flight.x = d.x;
+    flight.y = d.y;
+    /* Keep a normal, off-pitch destination for collisions and the AI.
+     * Only the heading metadata is quantised to the engine's compass. */
+    flight.destX = ball->destX = ball->x.s.i + (int)round(2048 * flight.x);
+    flight.destY = ball->destY = ball->y.s.i + (int)round(2048 * flight.y);
+    ball->fullDirection = (int)round(atan2(d.x, -d.y) * (128.0 / kPi)) & 255;
+    /* Scale the release speed, keeping the 0.6 s charge cap and free-ball
+     * friction unchanged. 100% is the original REALISTIC charge curve. */
+    int power = g_arcadeOpts ? g_arcadeOpts->pass_power : REAL_PASS_POWER_DEFAULT;
+    int speed = 1050 + 90 * (s->charge - 1);
+    ball->speed = (speed * power + 50) / 100;
+    s->charge = 0;
+    ball->z.raw = ball->deltaZ.raw = 0;
+    team->leftSpin = team->rightSpin = team->longPass = team->longSpinPass = 0;
+    return 1;
+}
+
+int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy)
+{
+    if (!flight.passer) return 0;
+    /* A post, deflection, another touch or a stop hands physics back. */
+    if (flight.passer != _lastPlayerPlayed || flight.destX != ball->destX ||
+        flight.destY != ball->destY || !ball->speed || ball->deltaZ.raw) {
+        flight.passer = NULL;
+        return 0;
+    }
+    *dx = (int32_t)round(flight.x * ball->speed * 128);
+    *dy = (int32_t)round(flight.y * ball->speed * 128);
+    return 1;
+}
+
 /* The original also nominates a second ball chaser when no pass was made.
  * Keep explicit receivers, but give the owner and his marker sole control. */
 void Realistic_Prepare(TeamGeneralInfo *team)
@@ -129,7 +318,6 @@ void Realistic_Prepare(TeamGeneralInfo *team)
         if (outfielder(receiver) && receiver->ballDistance <= sq(26)) {
             s->passReceiver = receiver;
             s->passWindow = 6;
-            s->passDir = team->currentAllowedDirection;
         }
     }
     if (p || (!team->passingToPlayer && _ballSprite.z.s.i <= 4)) {
@@ -371,10 +559,8 @@ int Realistic_Control(TeamGeneralInfo *team, Sprite *p)
                 return REAL_ORIGINAL;
             return REAL_MOVE;
         }
-        if (!won && !cpu && s->passWindow && s->passReceiver == p) {
+        if (!won && !cpu && s->passWindow && s->passReceiver == p)
             team->quickFire = 1;
-            dir = s->passDir;
-        }
         s->passWindow = 0;
         if (!won && !cpu && (team->quickFire || team->normalFire)) {
             /* First-time release, before a difficult touch can spill. */
@@ -386,6 +572,10 @@ int Realistic_Control(TeamGeneralInfo *team, Sprite *p)
     }
     if (team->quickFire || team->normalFire) {
         release();
+        /* The animation uses eight directions. Take even that from the
+         * buffered pass, so a later stick movement cannot turn a neutral pass. */
+        if (!cpu && team->quickFire)
+            dir = s->aim.x || s->aim.y ? (int)round(atan2(s->aim.x, -s->aim.y) * (4.0 / kPi)) & 7 : -1;
         if (dir < 0) dir = p->direction & 7;
         team->currentAllowedDirection = p->direction = dir;
         /* A sprint can put the ball just beyond the standard short-pass gate. */

@@ -47,6 +47,13 @@
     }
     var Module = {
       canvas: field,
+      // Same SWOS.ini as the match on this origin (wasm/pre.js), without mounting saves.
+      preRun: [function () {
+        try {
+          const ini = localStorage.getItem('SWOS.ini');
+          if (ini) FS.writeFile('/SWOS.ini', ini);
+        } catch (error) { /* Storage may be blocked. Keep the in-memory setting. */ }
+      }],
       onRuntimeInitialized() {
         field.focus();
         label.hidden = true;

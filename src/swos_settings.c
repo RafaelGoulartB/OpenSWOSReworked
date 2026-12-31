@@ -35,6 +35,7 @@
 
 #include "tweaks.h"   /* [tweaks] */
 #include "swos_settings.h"
+#include "realistic.h"
 #include "project_identity.h"
 #include "swos_io.h"   /* swos_save_commit — Switch save durability */
 #include "ini.h"
@@ -302,6 +303,18 @@ static int handler(void *user, const char *section,
         int b;
         if (eqi(name, "fire_hold_lockout") && parse_bool(value, &b))
             opts->fire_hold_lockout = b;
+        else if (eqi(name, "pass_line") && parse_bool(value, &b))
+            opts->pass_line = b;
+        else if (eqi(name, "pass_assist")) {
+            if (eqi(value, "0") || eqi(value, "6") || eqi(value, "8") || eqi(value, "10"))
+                opts->pass_assist = atoi(value);
+        } else if (eqi(name, "pass_power")) {
+            char *end;
+            long power = strtol(value, &end, 10);
+            if (!*end && power >= REAL_PASS_POWER_MIN && power <= REAL_PASS_POWER_MAX &&
+                power % REAL_PASS_POWER_STEP == 0)
+                opts->pass_power = (int)power;
+        }
         /* ([gameplay] contest_own_ratings: [tweaks] since 2026-11-10 -- an old SWOS.ini's
          * "false", written by every earlier build whatever the player chose, is not read) */
         else if (eqi(name, "style")) {
@@ -607,12 +620,12 @@ static const char *section_intro(const char *sec)
     return "";
 }
 
-/* Fill `items` with the canonical list and return the count. `vbuf` provides
- * scratch storage for the three non-constant values (resolution, scale,
- * game_seconds) and must outlive any use of `items`. */
+/* The formatted numbers must outlive the list of entries that points to them. */
+typedef char SettingsNumbers[11][24];
+
 /* live: the window's scale and fullscreen as they are now (what a save writes); 0: opts' own (the
  * file's, for Settings_Save's baseline). */
-static int settings_build(const PlatformInitOptions *opts, IniEntry *items, char vbuf[10][24], int live)
+static int settings_build(const PlatformInitOptions *opts, IniEntry *items, SettingsNumbers vbuf, int live)
 {
     int scale_now = live ? Platform_GetWindowScale() : opts->win_scale;
     PlatformFullscreenMode fs_now = live ? Platform_GetFullscreenMode() : opts->fullscreen;
@@ -789,6 +802,17 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, char
         : opts->dos_gameplay == GAMEPLAY_REALISTIC ? "realistic"
         : opts->dos_gameplay == GAMEPLAY_AMIGA60 ? "amiga60" : opts->dos_gameplay == GAMEPLAY_MOON ? "moon"
         : "amiga" };
+    snprintf(vbuf[9], 24, "%d", opts->pass_assist);
+    SETTING(n) = (IniEntry){ "gameplay", "pass_assist",
+        "; REALISTIC ground passes, degrees to either side of the aim. 0 (manual), 6, 8 (default) or 10.",
+        vbuf[9] };
+    snprintf(vbuf[10], 24, "%d", opts->pass_power);
+    SETTING(n) = (IniEntry){ "gameplay", "pass_power",
+        "; REALISTIC ground pass speed in percent. 80 to 140 in steps of 5, default 110.",
+        vbuf[10] };
+    SETTING(n) = (IniEntry){ "gameplay", "pass_line",
+        "; Show the white aiming line while charging a REALISTIC pass. Default true.",
+        opts->pass_line ? "true" : "false" };
     SETTING(n) = (IniEntry){ "replays", "auto_save",
         "; auto_save: true | false — every match is recorded to LATEST.SRP in the save\n"
         "; folder and can be watched from HIGHLIGHTS -> MATCH REPLAYS. true also keeps a dated\n"
@@ -1142,11 +1166,11 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, char
 }
 
 /* Create a full default file. Only used when SWOS.ini doesn't exist yet. */
-static void settings_write_full(const PlatformInitOptions *opts, const char *path)
+static void settings_write_full(const PlatformInitOptions *opts, const char *path, int live)
 {
     IniEntry items[SETTINGS_MAX];
-    char vbuf[10][24];
-    int n = settings_build(opts, items, vbuf, 1);
+    SettingsNumbers vbuf;
+    int n = settings_build(opts, items, vbuf, live);
 
     FILE *f = fopen(path, "w");
     if (!f) {
@@ -1267,13 +1291,13 @@ void Settings_FreeLines(char **lines, int count)
     free(lines);
 }
 
-void Settings_Save(const PlatformInitOptions *opts, const char *path)
+static void settings_save(const PlatformInitOptions *opts, const char *path, int live)
 {
     if (!opts || !path) return;
 
     IniEntry items[SETTINGS_MAX];
-    char vbuf[10][24];
-    int n = settings_build(opts, items, vbuf, 1);
+    SettingsNumbers vbuf;
+    int n = settings_build(opts, items, vbuf, live);
     /* Each value copied out before the baseline's table is built below: some entries' values are
      * settings_build's static buffers (the volumes, menu_opacity, the chat's), and
      * the second build wrote the baseline's into them -- the change then read as none and was
@@ -1293,7 +1317,7 @@ void Settings_Save(const PlatformInitOptions *opts, const char *path)
             keep[k] = strcmp(s_savedVal[k], items[k].value) == 0;
     } else if (s_haveBaseline && strcmp(s_baselinePath, path) == 0) {
         IniEntry was[SETTINGS_MAX];
-        char wbuf[10][24];
+        SettingsNumbers wbuf;
         const int nw = settings_build(&s_baseline, was, wbuf, 0);
         for (int k = 0; k < n && k < nw; k++)
             keep[k] = eqi(was[k].section, items[k].section) && eqi(was[k].key, items[k].key) &&
@@ -1304,7 +1328,7 @@ void Settings_Save(const PlatformInitOptions *opts, const char *path)
     int n_lines = 0;
     char **lines = Settings_ReadLines(path, &n_lines);
     if (!lines) {                                           /* absent -> create it */
-        settings_write_full(opts, path);
+        settings_write_full(opts, path, live);
         for (int k = 0; k < n; k++)                         /* (the file is ours, whole) */
             snprintf(s_savedVal[k], sizeof s_savedVal[k], "%s", items[k].value);
         s_haveSaved = strcmp(s_baselinePath, path) == 0;
@@ -1452,6 +1476,35 @@ void Settings_Save(const PlatformInitOptions *opts, const char *path)
      * commit SWOS.ini reads back fine all session and is gone next launch.
      * Nothing on any other target (swos_io.h). */
     swos_save_commit();
+}
+
+void Settings_Save(const PlatformInitOptions *opts, const char *path)
+{
+    settings_save(opts, path, 1);
+}
+
+void Settings_StepPassAssist(PlatformInitOptions *opts, const char *path, int dir)
+{
+    static const int values[] = { 0, 6, 8, 10 };
+    int i = 0;
+    while (i < 3 && values[i] != opts->pass_assist) i++;
+    opts->pass_assist = values[(i + dir + 4) % 4];
+    /* The standalone drill owns a different window. Keep the game's scale and fullscreen. */
+    settings_save(opts, path, 0);
+}
+
+void Settings_StepPassPower(PlatformInitOptions *opts, const char *path, int dir)
+{
+    int power = opts->pass_power + dir * REAL_PASS_POWER_STEP;
+    if (power < REAL_PASS_POWER_MIN || power > REAL_PASS_POWER_MAX) return;
+    opts->pass_power = power;
+    settings_save(opts, path, 0);
+}
+
+void Settings_TogglePassLine(PlatformInitOptions *opts, const char *path)
+{
+    opts->pass_line = !opts->pass_line;
+    settings_save(opts, path, 0);
 }
 
 /* Back-compat alias for the startup/shutdown path: now identical to the
@@ -1618,7 +1671,7 @@ int Settings_ChangeSelfTest(void)
  * as it was (and stronger_goalkeeper_ai, when the build has it). PASS / FAIL on stdout. */
 int Settings_LauncherSelfTest(void)
 {
-    static const struct { const char *section, *key, *values[3]; } k[] = {
+    static const struct { const char *section, *key, *values[4]; } k[] = {
         { "general",  "skip_intro",       { "true", "false" } },
         { "general",  "skip_image_reels", { "true", "false" } },
         { "general",  "no_load_pause",    { "true", "false" } },
@@ -1628,6 +1681,9 @@ int Settings_LauncherSelfTest(void)
         { "input",    "mouse_cursor",     { "system", "workbench2", "workbench1" } },
         { "gameplay", "cpu_tactics",      { "normal", "expert" } },
         { "gameplay", "style",            { "amiga", "dos", "realistic" } },
+        { "gameplay", "pass_assist",      { "0", "6", "8", "10" } },
+        { "gameplay", "pass_power",       { "80", "100", "110", "140" } },
+        { "gameplay", "pass_line",        { "true", "false" } },
         { "graphics", "style",            { "amiga", "dos", "2020" } },
 #if SWOS_TWEAK_STRONGER_GK
         { "tweaks",   "stronger_goalkeeper_ai", { "true", "false" } },
@@ -1639,7 +1695,7 @@ int Settings_LauncherSelfTest(void)
     snprintf(in, sizeof in, "%s/swos-launcher-in.ini", tmp && *tmp ? tmp : "/tmp");
     snprintf(out, sizeof out, "%s/swos-launcher-out.ini", tmp && *tmp ? tmp : "/tmp");
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
-        for (int32_t v = 0; v < 3 && k[i].values[v]; v++) {
+        for (int32_t v = 0; v < 4 && k[i].values[v]; v++) {
             PlatformInitOptions opts;
             char got[64] = "";
             int32_t inSection = 0;

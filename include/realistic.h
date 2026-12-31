@@ -3,7 +3,27 @@
 #define SWOS_REALISTIC_H
 #include "game_types.h"
 
+/* Extra local controls never enter MatchPlayerInput or the replay/netplay wire format. */
+typedef struct {
+    int32_t x, y;
+    int shot;
+} RealisticInput;
+
+enum { REAL_PASS_DEFAULT = 8, REAL_PASS_MAX_TICKS = 15 };
+enum { REAL_PASS_POWER_MIN = 80, REAL_PASS_POWER_DEFAULT = 110, REAL_PASS_POWER_MAX = 140,
+       REAL_PASS_POWER_STEP = 5 };
+static inline int Realistic_PassPowerOffset(int percent, int width)
+{
+    return (percent - REAL_PASS_POWER_MIN) * width / (REAL_PASS_POWER_MAX - REAL_PASS_POWER_MIN);
+}
+
+void Realistic_Sample(int player, RealisticInput input, int controls);
+int Realistic_Fire(TeamGeneralInfo *team, int16_t *counter);
+int Realistic_Pass(TeamGeneralInfo *team, Sprite *player);
+int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy);
+
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int));
 int Realistic_Training(int test);
 void Realistic_Begin(void);
 void Realistic_Stop(void);

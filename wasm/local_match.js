@@ -45,6 +45,10 @@ Module['preRun'].push(function chooseMatchAssets() {
     <h1 id="matchTitle">Amistoso 11 × 11</h1>
     <p>Escolha a pasta <code>assets</code> criada pelo OpenSWOS Setup com sua cópia do SWOS 96/97.
        No menu do jogo, entre em <b>Friendly</b> e escolha os dois times.</p>
+    <small>Mire com o analógico ou as setas. Segure A (Ctrl no teclado) e solte para passar.
+      Chute com B (X no teclado). Em Options → Settings → Gameplay, ajuste a força em
+      Realistic Pass Power e a assistência em Realistic Pass Assist. Para ocultar a linha de mira,
+      selecione OFF em Options → Settings → Display → Realistic Pass Line.</small>
     <input type="file" webkitdirectory multiple hidden>
     <button type="button">Escolher pasta assets</button>
     <small>Os arquivos ficam neste navegador. Nada é enviado ao servidor.</small>

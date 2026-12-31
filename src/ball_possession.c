@@ -5,6 +5,7 @@
  */
 #include "tweaks.h"            /* [tweaks] contest_own_ratings */
 #include "ball_possession.h"
+#include "realistic.h"
 #include "dos_sound.h"
 #include "math68k.h"  /* M68kShiftLeft16: a signed left shift is UB, and the two platforms differ */
 #include "game_types.h"
@@ -180,6 +181,14 @@ DoPass(Sprite *player, TeamGeneralInfo *team)
 
     team->controlledPlDirection = dir;
 
+    if (Realistic_Live() && Realistic_Pass(team, player)) {
+        toTeamMate = team->passingToPlayer;
+        /* Leave the spin timer disabled for this pass only. Moving the
+         * receiver must not bend the ball or trigger the long-pass boost. */
+        ResetBothTeamSpinTimers();
+        goto pass_in_progress;
+    }
+
     /* Save dir, call GetPlayerPointerFromShirtNumber, restore dir */
     a4 = GetPlayerPointerFromShirtNumber(player, team);
 
@@ -310,6 +319,7 @@ finalize_pass:
     if (team->playerNumber != 0)
         team->spinTimer = 0;
 
+pass_in_progress:
     /* Set pass-in-progress flag (asm: move.w #1,$80(a6) -- $80 = 128 = passInProgress) */
     team->passInProgress = 1;
 

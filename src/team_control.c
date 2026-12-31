@@ -4,6 +4,7 @@
  * SWOS DOS Reversed by Zlatko Karakaš (https://github.com/zlatkok)
  */
 #include "team_control.h"
+#include "realistic.h"
 #include "dos_mode.h"      /* _gDosGameplay: DOS alternates teams on its own counter */
 
 /* ==================================================================
@@ -409,6 +410,11 @@ static int16_t processInputForPlayer(TeamGeneralInfo *team,
         team->fireCounter = 0;
     }
 
+    /* Ground passes use the whole hold. Headers and tackles still spend
+     * the press in the common tail below. */
+    if (Realistic_Live() && Realistic_Fire(team, fireCounterPtr))
+        goto classified;
+
     /* Classify fire counter into quickFire / normalFire */
     fc = *fireCounterPtr;
     if (fc == 0) {
@@ -448,6 +454,7 @@ static int16_t processInputForPlayer(TeamGeneralInfo *team,
         *fireCounterPtr = 0;
     }
 
+classified:
     /* Check resetControls */
     if (team->resetControls)
         return 1;
