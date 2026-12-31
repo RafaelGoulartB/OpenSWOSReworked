@@ -18,13 +18,15 @@
 #include <string.h>
 
 extern int32_t CareerAutopilot_Active(void);
+extern int16_t _kBallGroundConstant;
 extern int16_t _gameStatePl, _playingPenalties, _penalty, _playerHadBall, _inSubstitutesMenu;
 extern TeamGeneralInfo _topTeamData, _bottomTeamData, *_lastTeamPlayed;
 extern Sprite _ballSprite, *_lastPlayerPlayed;
 extern PlatformInitOptions *g_arcadeOpts;
 
 typedef struct {
-    int effort, sprint, recover;
+    double effort, sprint;
+    int recover;
 } Runner;
 
 typedef struct {
@@ -55,6 +57,8 @@ static struct {
     int age, settle, touchDir;
     int touchFrames, firstTime, destX, destY;
     double footX, footY;
+    int roll;
+    double rollX, rollY;
 } possession;
 
 static int lastTouch, touchTimer;
@@ -126,7 +130,7 @@ void Realistic_Begin(void)
 int Realistic_Live(void) { return enabled && _gameStatePl == ST_GAME_IN_PROGRESS && !_playingPenalties; }
 
 Sprite *Realistic_Owner(void) { return possession.player; }
-int Realistic_Sprinting(const Sprite *p) { return runner(p)->sprint; }
+int Realistic_Sprinting(const Sprite *p) { return runner(p)->sprint > 0; }
 int Realistic_LastTouch(void) { return touchTimer ? lastTouch : REAL_TOUCH_NONE; }
 
 static void clearTarget(TeamGeneralInfo *team)
@@ -311,10 +315,10 @@ int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy)
 }
 
 /* A deflection can change the destination without changing the last
- * player. Never resume a first touch across such a change or a bounce. */
+ * player. Never resume a touch or dribble after that or a bounce. */
 static int touchInterrupted(const Sprite *b)
 {
-    return (possession.touchFrames || possession.firstTime) &&
+    return (possession.touchFrames || possession.firstTime || possession.roll) &&
            (b->deltaZ.raw || b->destX != possession.destX || b->destY != possession.destY);
 }
 
@@ -369,13 +373,21 @@ void Realistic_Prepare(TeamGeneralInfo *team)
     if (!team->playerNumber) return;
     int dir = team->currentAllowedDirection;
     if (s->tapWindow) s->tapWindow--;
-    if (dir < 0)
+    /* Crossing the dead zone twice during a slow dribble isn't a dash.
+     * A stick flick has to reach the outer ring, with a return to neutral
+     * between flicks. Digital directions still count immediately. */
+    const RealisticInput *in = &buttons[team->playerNumber == 2].last;
+    int strong = !in->travel || in->travel >= 0.8;
+    if (in->trigger) {
+        s->dash = s->tapWindow = 0;
+    } else if (dir < 0) {
         s->dash = 0;
-    else if (s->previousDir < 0) {
+    } else if (s->previousDir < 0 && strong) {
         s->dash = s->tapWindow && dir == s->tapDir;
         s->tapWindow = s->dash ? 0 : 7;
         s->tapDir = dir;
     }
+    if (in->travel && in->travel < 0.55) s->dash = 0;
     if (dir >= 0 && s->previousDir >= 0 && abs(dir - s->previousDir) >= 2 && abs(dir - s->previousDir) <= 6)
         s->dash = 0;
     s->previousDir = dir;
@@ -420,8 +432,8 @@ static int challenge(TeamGeneralInfo *team, Sprite *p)
     return 1;
 }
 
-/* Put the ball on a short path toward the receiving foot. Re-evaluate
- * after two physics frames, so neither turning nor stopping teleports it. */
+/* CPU touches retain the original two-frame path. Human touches use
+ * the actual player step, available later this frame in GroundMotion. */
 static void carry(TeamGeneralInfo *team, Sprite *p)
 {
     Sprite *b = &_ballSprite;
@@ -430,13 +442,19 @@ static void carry(TeamGeneralInfo *team, Sprite *p)
     int settling = possession.age < possession.settle;
     if (!moving) dir = p->direction & 7;
     if (settling && possession.touchDir >= 0) dir = possession.touchDir;
-    int reach = !moving ? 3 : runner(p)->sprint ? 7 : 4;
-    if (dir & 1) reach = (reach * 3 + 2) / 4;
-    int x = p->x.s.i + reach * xdir[dir] + p->deltaX.raw / 32768;
-    int y = p->y.s.i + reach * ydir[dir] + p->deltaY.raw / 32768;
-    int dx = x - b->x.s.i, dy = y - b->y.s.i;
-    int span = abs(dx) > abs(dy) ? abs(dx) + abs(dy) / 2 : abs(dy) + abs(dx) / 2;
-    if (!possession.touchFrames) {
+    if (team->playerNumber) {
+        if (!possession.touchFrames && !possession.roll) {
+            possession.roll = 1;
+            possession.destX = b->destX;
+            possession.destY = b->destY;
+        }
+    } else if (!possession.touchFrames) {
+        int reach = !moving ? 3 : runner(p)->sprint ? 7 : 4;
+        if (dir & 1) reach = (reach * 3 + 2) / 4;
+        int x = p->x.s.i + reach * xdir[dir] + p->deltaX.raw / 32768;
+        int y = p->y.s.i + reach * ydir[dir] + p->deltaY.raw / 32768;
+        int dx = x - b->x.s.i, dy = y - b->y.s.i;
+        int span = abs(dx) > abs(dy) ? abs(dx) + abs(dy) / 2 : abs(dy) + abs(dx) / 2;
         b->destX = x;
         b->destY = y;
         b->speed = limit(span * 248, 0, settling ? 730 : 1270);
@@ -479,7 +497,7 @@ static int receive(TeamGeneralInfo *team, Sprite *p, int won)
     int behind = abs(((incoming + 4) & 7) - (p->direction & 7));
     if (behind > 4) behind = 8 - behind;
     int difficulty = b->speed + (dir >= 0 ? turn * 120 : -180) + (b->speed > 900 ? behind * 45 : 0) +
-                     (runner(p)->sprint ? 360 : 0) - 130 * pi->ballControl;
+                     (int)(360 * runner(p)->sprint) - 130 * pi->ballControl;
     registerTouch(team, p, won);
     if (!won && difficulty > 1850) {
         /* A hard ball against the run escapes along its incoming line. */
@@ -670,13 +688,61 @@ static void settleBall(Sprite *b)
     possession.touchFrames--;
 }
 
+/* Push the ball into space, then let it roll under the usual friction
+ * until the next stride. The carrier cannot steer a ball out of reach. */
+static void dribble(Sprite *b)
+{
+    Sprite *p = possession.player;
+    double x = (b->x.raw - p->x.raw) / 65536., y = (b->y.raw - p->y.raw) / 65536.;
+    double distance = hypot(x, y);
+    if (distance > 8) {
+        release();
+        return;
+    }
+    if (--possession.roll == 0) {
+        int32_t dx, dy;
+        PlayerStepDelta(p, &dx, &dy);
+        double vx = dx / 65536., vy = dy / 65536.;
+        double speed = hypot(vx, vy);
+        int frames = limit(3 + (int)(2 * speed), 3, 6);
+        if (speed) {
+            double lead = 2.4 + 2.4 * speed;
+            x = vx * (frames + lead / speed) - x;
+            y = vy * (frames + lead / speed) - y;
+        } else {
+            /* Trap on the same side, even between two sprite bearings. */
+            double pull = distance > 3 ? (3 - distance) / distance : 0;
+            x *= pull;
+            y *= pull;
+        }
+        double length = hypot(x, y);
+        possession.roll = frames;
+        possession.rollX = length ? x / length : 0;
+        possession.rollY = length ? y / length : 0;
+        /* Mean loss per step over this stride. Cap the impulse and let
+         * very short touches stop naturally instead of overshooting. */
+        double push = length * 512 / frames;
+        double loss = _kBallGroundConstant * (frames - 1) / 2.;
+        b->speed = limit((int)round(push + fmin(push, loss)), 0, 1240);
+        possession.destX = b->destX = b->x.s.i + (int)round(2048 * possession.rollX);
+        possession.destY = b->destY = b->y.s.i + (int)round(2048 * possession.rollY);
+    }
+    b->deltaX.raw = (int32_t)round(possession.rollX * b->speed * 128);
+    b->deltaY.raw = (int32_t)round(possession.rollY * b->speed * 128);
+    if (b->speed) {
+        b->fullDirection = (int)round(atan2(possession.rollX, -possession.rollY) * (128.0 / kPi)) & 255;
+        b->direction = ((b->fullDirection + 16) & 255) / 32;
+    }
+}
+
 void Realistic_GroundMotion(Sprite *b)
 {
     if (touchTimer) touchTimer--;
     if (possession.player) {
-        if (possession.touchFrames && possession.player == _lastPlayerPlayed &&
-            outfielder(possession.player) && !touchInterrupted(b))
-            settleBall(b);
+        if (possession.player == _lastPlayerPlayed && outfielder(possession.player) && !touchInterrupted(b)) {
+            if (possession.touchFrames) settleBall(b);
+            else if (possession.roll) dribble(b);
+        }
         return;
     }
     if (_inSubstitutesMenu || _topTeamData.playerHasBall || _bottomTeamData.playerHasBall) return;
@@ -825,6 +891,62 @@ int Realistic_Control(TeamGeneralInfo *team, Sprite *p)
     return REAL_MOVE;
 }
 
+/* A full burst fades after about two seconds. Partial pressure costs
+ * proportionally less. The CPU and the digital dash still request 0 or 1. */
+static double runningPace(Runner *r, int base, int carrying, int moving, double boost)
+{
+    int settling = carrying && possession.age <= possession.settle;
+    r->sprint = moving && !r->recover && !settling ? boost : 0;
+    if (r->sprint) {
+        int burst = (carrying ? 88 : 85) - limit((r->effort - 45) / 2, 0, 25);
+        r->effort = fmin(100, r->effort + r->sprint);
+        return base + (burst - base) * r->sprint;
+    }
+    r->effort = fmax(0, r->effort - (moving ? 1 : 3));
+    return settling || r->recover ? 20 : base;
+}
+
+/* The player's speed already includes skill, injury and the possession
+ * handicap. Steer that velocity directly. The returned compass bearing
+ * is only used to pick an animation, never to integrate the next step. */
+int Realistic_Run(TeamGeneralInfo *team, Sprite *p, int32_t *dx, int32_t *dy)
+{
+    const RealisticInput *in = &buttons[team->playerNumber == 2].last;
+    Runner *r = runner(p);
+    int carrying = possession.player == p;
+    double x = in->x, y = in->y;
+    if (team->currentAllowedDirection < 0) x = y = 0;
+    double length = hypot(x, y);
+    double travel = !length ? 0 : in->travel ? in->travel : 1;
+    double boost = side(team)->dash ? 1 : in->trigger;
+    double pace = runningPace(r, carrying ? 46 : 55, carrying, travel > 0, boost * travel);
+    double target = p->speed * 128. * pace / 100 * travel;
+    double tx = length ? x * target / length : 0, ty = length ? y * target / length : 0;
+    double vx = p->deltaX.raw, vy = p->deltaY.raw;
+    double speed = hypot(vx, vy);
+    PlayerInfo *skill = GetPlayerPointerFromShirtNumber(p, team);
+    int agility = carrying ? skill->ballControl : skill->speed;
+    double grip = (0.85 + 0.035 * agility) * (1 - 0.15 * r->effort / 100);
+    /* Brake on the planted leg before pushing off the other way. A
+     * bounded change in velocity naturally opens the turn at speed. */
+    if (vx * tx + vy * ty < -0.5 * speed * target) tx = ty = 0;
+    double change = hypot(tx - vx, ty - vy);
+    double accel = (!tx && !ty ? 17500 : target < speed * 0.9 ? 11500 : 6500) * grip;
+    double step = change > accel ? accel / change : 1;
+    *dx = (int32_t)round(vx + (tx - vx) * step);
+    *dy = (int32_t)round(vy + (ty - vy) * step);
+
+    /* Leave clampAxis room for both 50 Hz steps, including a tiny
+     * component across a sprite sector. Stop only the outward component. */
+    if ((*dx < 0 && p->x.s.i < 79) || (*dx > 0 && p->x.s.i > 592)) *dx = 0;
+    if ((*dy < 0 && p->y.s.i < 127) || (*dy > 0 && p->y.s.i > 771)) *dy = 0;
+    p->destX = p->x.s.i + (*dx > 0 ? 8 : *dx < 0 ? -8 : 0);
+    p->destY = p->y.s.i + (*dy > 0 ? 8 : *dy < 0 ? -8 : 0);
+    p->speed = (int)round(hypot(*dx, *dy) / 128);
+    p->frameDelay = limit(15 - p->speed / 110, 6, 14);
+    return *dx || *dy ? (int)round(atan2(*dx, -*dy) * (128.0 / kPi)) & 255 : -1;
+}
+
 /* Approach the desired vector with bounded acceleration, faster braking,
  * and inertia on reversals. Deltas are 16.16 units per physics frame. */
 void Realistic_Motion(TeamGeneralInfo *team, Sprite *p, int32_t *dx, int32_t *dy)
@@ -834,22 +956,13 @@ void Realistic_Motion(TeamGeneralInfo *team, Sprite *p, int32_t *dx, int32_t *dy
     int controlled = team->controlledPlayer == p;
     int carrying = possession.player == p;
     int closing = controlled && !team->playerNumber && possession.player && !carrying;
-    int sprint = controlled && (team->playerNumber ? side(team)->dash
-                                : closing          ? press(team)
-                                                   : !carrying && p->ballDistance > sq(55));
+    int sprint = controlled && !team->playerNumber &&
+                 (closing ? press(team) : !carrying && p->ballDistance > sq(55));
     int pace = controlled ? 55 : p == team->passToPlayerPtr ? 58 : 35;
     if (p == side(team)->cover) pace = 46;
-    if (carrying) pace = possession.age <= possession.settle ? 20 : 46;
+    if (carrying) pace = 46;
     if (closing && !sprint) pace = 40;
-    if (r->recover) pace = 20;
-    r->sprint = sprint && (*dx || *dy) && !r->recover && (!carrying || possession.age > possession.settle);
-    if (r->sprint) {
-        /* A full burst fades after about two seconds. Walking recovers faster. */
-        pace = (carrying ? 88 : 85) - limit((r->effort - 45) / 2, 0, 25);
-        r->effort = limit(r->effort + 1, 0, 100);
-    } else {
-        r->effort = limit(r->effort - (!*dx && !*dy ? 3 : 1), 0, 100);
-    }
+    pace = runningPace(r, pace, carrying, *dx || *dy, sprint);
     int vx = p->deltaX.raw, vy = p->deltaY.raw;
     int tx = *dx * pace / 100, ty = *dy * pace / 100;
     int braking = (!tx && !ty) || ((int64_t)vx * tx + (int64_t)vy * ty <= 0 && (vx || vy));

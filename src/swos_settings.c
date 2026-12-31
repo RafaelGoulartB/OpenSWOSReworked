@@ -333,7 +333,8 @@ static int handler(void *user, const char *section,
     } else if (eqi(section, "input")) {
         if (eqi(name, "stick_deadzone")) {
             int n = atoi(value);
-            if (n >= 5 && n <= 90) opts->stick_deadzone = n;
+            if (eqi(value, "auto")) opts->stick_deadzone = 0;
+            else if (n >= 5 && n <= 90) opts->stick_deadzone = n;
         } else if (eqi(name, "latch_presses")) {
             int b;
             if (parse_bool(value, &b)) opts->latch_presses = b;
@@ -706,11 +707,9 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, Sett
         opts->commentary == 2 ? "auto" : opts->commentary ? "true" : "false" };
     snprintf(vbuf[7], 24, "%d", opts->stick_deadzone);
     SETTING(n) = (IniEntry){ "input", "stick_deadzone",
-        "; stick_deadzone: 5-90. How far an analog stick must be pushed, in percent of\n"
-        "; its travel, before it counts as a direction. Raise it if the stick drifts or\n"
-        "; feels twitchy; lower it for a lighter touch. Past it, the stick gives whichever\n"
-        "; of the eight directions it points nearest to. The D-pad is not affected.",
-        vbuf[7] };
+        "; stick_deadzone: auto (15% in offline REALISTIC play, 25% elsewhere) or 5-90.\n"
+        "; Raise it if the stick drifts. The D-pad is not affected.",
+        opts->stick_deadzone ? vbuf[7] : "auto" };
     SETTING(n) = (IniEntry){ "input", "latch_presses",
         "; latch_presses: true | false. The match reads the fire button once a frame.\n"
         "; true (the default): a press that was down and up again between two reads\n"

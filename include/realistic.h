@@ -7,6 +7,7 @@
 typedef struct {
     int32_t x, y;
     int shot;
+    double travel, trigger; /* 0..1 after calibration. Zero travel leaves the D-pad available. */
 } RealisticInput;
 
 enum { REAL_PASS_DEFAULT = 8, REAL_PASS_MAX_TICKS = 15 };
@@ -44,6 +45,7 @@ int Realistic_AI(TeamGeneralInfo *team, Sprite *player);
 enum { REAL_ORIGINAL, REAL_MOVE, REAL_DESTINATION, REAL_RELEASE };
 int Realistic_Control(TeamGeneralInfo *team, Sprite *player);
 void Realistic_OffBall(TeamGeneralInfo *team, Sprite *player);
+int Realistic_Run(TeamGeneralInfo *team, Sprite *player, int32_t *dx, int32_t *dy);
 void Realistic_Motion(TeamGeneralInfo *team, Sprite *player, int32_t *dx, int32_t *dy);
 void Realistic_Separate(void);
 int Realistic_Slide(TeamGeneralInfo *team, Sprite *player);

@@ -486,15 +486,21 @@ static void bench1_change(int32_t dir)      { bench_change_for(1, dir); }
 static void bench2_show(char *o, int32_t c) { bench_show_for(2, o, c); }
 static void bench2_change(int32_t dir)      { bench_change_for(2, dir); }
 
-static void deadzone_show(char *o, int32_t c) { snprintf(o, (size_t)c, "%d%%", InputSDL_StickDeadzonePercent()); }
+static void deadzone_show(char *o, int32_t c)
+{
+    if (g_arcadeOpts && !g_arcadeOpts->stick_deadzone)
+        snprintf(o, (size_t)c, "AUTO");
+    else
+        snprintf(o, (size_t)c, "%d%%", InputSDL_StickDeadzonePercent());
+}
 static void deadzone_change(int32_t dir)
 {
-    int v = InputSDL_StickDeadzonePercent() + 5 * dir;
-    v = v < 5 ? 90 : v > 90 ? 5 : v;
+    int v = (g_arcadeOpts ? g_arcadeOpts->stick_deadzone : InputSDL_StickDeadzonePercent()) + 5 * dir;
+    v = v < 0 ? 90 : v < 5 || v > 90 ? 0 : v;
     InputSDL_SetStickDeadzone(v);
     if (g_arcadeOpts)
         g_arcadeOpts->stick_deadzone = v;
-    note("HOW FAR A STICK MUST GO BEFORE IT COUNTS");
+    note(v ? "HOW FAR A STICK MUST GO BEFORE IT COUNTS" : "AUTO IS 15% IN OFFLINE REALISTIC PLAY AND 25% ELSEWHERE");
     save();
 }
 
