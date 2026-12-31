@@ -13,6 +13,8 @@
 #ifdef SWOS_SDL_BUILD
 #include "swos_types.h"
 #include "realistic.h"
+#include "realistic_attack.h"
+#include "mod_micro.h"
 #endif
 
 /* ---- Blitter register write macros ----
@@ -2116,6 +2118,13 @@ void DarkenRectangle(uint16_t spriteIndex, int16_t x, int16_t y)
 }
 
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+static void commandPixel(void *ctx, int32_t x, int32_t y, int32_t ink)
+{
+    uint8_t *fb = (uint8_t *)_frontbufferBasePtr;
+    if (fb && x >= 0 && x < _screen_width && y >= 0 && y < _screen_height)
+        fb[y * FRONTBUFFER_ROW_STRIDE_BYTES + x] = ink ? 2 : 0;
+}
+
 static void passLinePixel(int x, int y)
 {
     uint8_t *fb = (uint8_t *)_frontbufferBasePtr;
@@ -2291,7 +2300,23 @@ void DrawQueuedSprites(void)
     }
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
     /* Use the actual ball centre, but keep the guide above the carrier. */
-    if (ballDrawn) Realistic_DrawPassLine(bx, by, passLinePixel);
+    if (ballDrawn) {
+        Realistic_DrawPassLine(bx, by, passLinePixel);
+        Sprite *called;
+        const char *cue = Attack_Feedback(&called);
+        if (cue) {
+            int x = bx, y = by - 35;
+            if (called) {
+                x += called->x.s.i - _ballSprite.x.s.i;
+                y += called->y.s.i - _ballSprite.y.s.i;
+            }
+            int width = Micro_Width(cue);
+            x -= width / 2;
+            if (x + width > _screen_width - 4) x = _screen_width - width - 4;
+            if (y > _screen_height - 12) y = _screen_height - 12;
+            Micro_Text(x < 4 ? 4 : x, y < 4 ? 4 : y, cue, commandPixel, NULL);
+        }
+    }
 #endif
 #ifdef SWOS_SDL_BUILD
     { extern void ModHooks_SpritesEnd(void); ModHooks_SpritesEnd(); }   /* (a mod's: mod_hooks.h) */

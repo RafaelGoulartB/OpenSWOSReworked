@@ -324,6 +324,7 @@ static int bound_action(SDL_Scancode sc)
  * (InputSDL_LocalMatchControls), so it is as it always was. Not chosen (the default), nothing
  * here is read and the keyboard is exactly as before. */
 static int s_p2kbd_on;
+static int s_commandKey[2], s_commandTap[2];
 static SDL_Scancode s_p2bind[BIND_COUNT] = {
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_LSHIFT,
 };
@@ -335,6 +336,7 @@ static uint8_t s_p2down[BIND_COUNT];
 void InputSDL_SetP2Keyboard(int on)
 {
     s_p2kbd_on = on != 0;
+    s_commandKey[1] = s_commandTap[1] = 0;
     memset(s_p2down, 0, sizeof s_p2down);
 }
 int InputSDL_P2Keyboard(void) { return s_p2kbd_on; }
@@ -452,6 +454,19 @@ static int sample_fire(int level, int withPad, uint8_t *evidence)
  * early. Independent of fire so it doesn't interfere with menu select. */
 static int s_kbd_skip;
 static int s_shotKey[2];
+
+static int command_key(SDL_Keycode key, int down)
+{
+    int p = key == SDLK_q || key == SDLK_c;
+    if (p && !s_p2kbd_on && down) return 0;
+    int mask = key == SDLK_z || key == SDLK_q ? REAL_LB : key == SDLK_v || key == SDLK_c ? REAL_RB : 0;
+    if (down) {
+        s_commandKey[p] |= mask;
+        s_commandTap[p] |= mask;
+    } else s_commandKey[p] &= ~mask;
+    return mask;
+}
+
 volatile uint16_t _pauseSkipRequested;
 /* Set during the season-end / catch-up transition (_Career_AdvanceToNextSeason_
  * UpdateCompetitions). While set there is no live interactive match on screen —
@@ -479,7 +494,8 @@ static SDL_GameController *s_dev_gc[INPUTSDL_MAX_DEVICES];
 static SDL_Joystick       *s_dev_raw[INPUTSDL_MAX_DEVICES];  /* one of gc[i] / raw[i] is set */
 static SDL_JoystickID      s_dev_id[INPUTSDL_MAX_DEVICES];   /* for matching DEVICEREMOVED */
 static int                 s_player_dev[INPUTSDL_NUM_PADS] = { -1, -1 };
-static int                 s_shotPad[INPUTSDL_MAX_DEVICES];
+static int                 s_shotPad[INPUTSDL_MAX_DEVICES], s_commandPad[INPUTSDL_MAX_DEVICES];
+static int                 s_drillHeld = -1;
 static int                 s_signedTrigger[INPUTSDL_MAX_DEVICES];
 static int                 s_intro_claim;                     /* the intro is on screen */
 static int                 s_frames;                          /* PostFrame calls, for the test knobs */
@@ -958,6 +974,17 @@ static int cfg_button(int d, const PadConfig *c, int bench)
     return b >= 0 && !(s_shouldersOff && dev_is_shoulder(d, b)) ? b : -1;
 }
 
+/* Mapped SDL buttons use names, plain sticks and the Gamepad API use
+ * indices 4/5. A player's FIRE/BENCH assignment always owns that button.
+ * ShouldersOff only controls binding FIRE/BENCH, and defaults to on. */
+static int command_button(int d, int b)
+{
+    if (d < 0 || b == cfg_button(d, dev_cfg(d), 0) || b == cfg_button(d, dev_cfg(d), 1)) return 0;
+    if (b == (s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER : 4)) return REAL_LB;
+    if (b == (s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_RIGHTSHOULDER : 5)) return REAL_RB;
+    return 0;
+}
+
 /* ---- for the CONTROLS MENU and CONTROLLER SETUP (src/controls_menu.c) ---- */
 
 int InputSDL_PlayerDevice(int p)
@@ -1421,7 +1448,11 @@ EM_JS(int, web_pad_bits, (const char *idPtr, int slot, int instance, int32_t *ax
                 HEAP32[(axes >> 2) + 3] = Math.round(v * 32767);
             }
         }
-        if (axes) return bits; /* POV only. C applies radial calibration. */
+        if (axes) {
+            if (p.buttons[4] && p.buttons[4].pressed) bits |= 32;
+            if (p.buttons[5] && p.buttons[5].pressed) bits |= 64;
+            return bits; /* POV and shoulders. C applies radial calibration. */
+        }
         for (let b = 0; b < p.buttons.length; b++)
             if (p.buttons[b] && p.buttons[b].pressed) { bits |= 16; break; }
         return bits;
@@ -1434,7 +1465,7 @@ static int assign_open_pad(int d)
 {
     SDL_Joystick *j = dev_joystick(d);
     s_dev_id[d] = SDL_JoystickInstanceID(j);
-    s_signedTrigger[d] = s_shotPad[d] = 0;
+    s_signedTrigger[d] = s_shotPad[d] = s_commandPad[d] = 0;
 #ifdef SWOS_WASM_BUILD
     const char *name = SDL_JoystickName(j);
     if (name) web_pad_bits(name, d, s_dev_id[d], NULL);
@@ -1615,6 +1646,7 @@ int InputSDL_Init(void)
 
 void InputSDL_Shutdown(void)
 {
+    s_drillHeld = -1;
 #ifdef SWOS_WASM_BUILD
     EM_ASM({ Module.swosPads = []; });
 #endif
@@ -1721,9 +1753,10 @@ void InputSDL_HandleEvent(const SDL_Event *e)
             s_p2down[act] = 1;
             break;
         }
-        if (Realistic_Live() && !_gTextInputActive && !e->key.repeat) {
-            if (e->key.keysym.sym == SDLK_x) s_shotKey[0] = 1;
-            if (s_p2kbd_on && e->key.keysym.sym == SDLK_e) s_shotKey[1] = 1;
+        if (Realistic_Live() && !_gTextInputActive) {
+            if (command_key(e->key.keysym.sym, 1)) break;
+            if (!e->key.repeat && e->key.keysym.sym == SDLK_x) s_shotKey[0] = 1;
+            if (!e->key.repeat && s_p2kbd_on && e->key.keysym.sym == SDLK_e) s_shotKey[1] = 1;
         }
         int a = sdl_to_amiga(e->key.keysym.sym);
         /* Arrow keys drive joy1Dat directly (s_kbd_up/down/left/right
@@ -1852,6 +1885,7 @@ void InputSDL_HandleEvent(const SDL_Event *e)
         }
     } break;
     case SDL_KEYUP: {
+        command_key(e->key.keysym.sym, 0);
         /* Released whatever a text field says: a key held when one opened must not stick. */
         {
             int i, act = -1;
@@ -1898,12 +1932,20 @@ void InputSDL_HandleEvent(const SDL_Event *e)
         default: break;
         }
     } break;
+    case SDL_JOYBUTTONDOWN: {
+        int d = dev_find_instance(e->jbutton.which);
+        if (Realistic_Live() && d >= 0 && s_dev_raw[d])
+            s_commandPad[d] |= command_button(d, e->jbutton.button);
+        break;
+    }
     case SDL_CONTROLLERBUTTONDOWN: {
         /* A fire button of player 1's pad went down (the latch and the recording's
          * evidence, above). A plain joystick has no such event and is read as before. */
         const int bd = dev_find_instance(e->cbutton.which);
         const int bFire = bd >= 0 ? cfg_button(bd, dev_cfg(bd), 0) : -1;
         const int bBench = bd >= 0 ? cfg_button(bd, dev_cfg(bd), 1) : -1;
+        if (Realistic_Live() && bd >= 0)
+            s_commandPad[bd] |= command_button(bd, e->cbutton.button);
         if (Realistic_Live() && bd >= 0 && e->cbutton.button == (bFire == 1 ? 0 : 1))
             s_shotPad[bd] = 1;
         if ((bFire >= 0 ? e->cbutton.button == bFire
@@ -1982,6 +2024,7 @@ void InputSDL_HandleEvent(const SDL_Event *e)
                 SDL_JoystickClose(s_dev_raw[d]);
                 s_dev_raw[d] = NULL;
             }
+            if (s_drillHeld == d) s_drillHeld = -1;
             s_dev_id[d] = 0;
             for (int p = 0; p < INPUTSDL_NUM_PADS; ++p) {
                 if (s_player_dev[p] != d)
@@ -2064,7 +2107,15 @@ static void read_device_state(int d,
     raw = s_dev_raw[d];
     const PadConfig *cfg = dev_cfg(d);
     const int cfgFire = cfg_button(d, cfg, 0), cfgBench = cfg_button(d, cfg, 1);
-    if (input) input->shot = s_shotPad[d] || dev_button(d, cfgFire == 1 ? 0 : 1);
+    if (input) {
+        input->shot = s_shotPad[d] || dev_button(d, cfgFire == 1 ? 0 : 1);
+        input->device = s_dev_id[d] + 1;
+        int lb = pad ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER : 4;
+        int rb = pad ? SDL_CONTROLLER_BUTTON_RIGHTSHOULDER : 5;
+        input->shoulders = s_commandPad[d];
+        if (dev_button(d, lb)) input->shoulders |= command_button(d, lb);
+        if (dev_button(d, rb)) input->shoulders |= command_button(d, rb);
+    }
 
 #ifdef SWOS_WASM_BUILD
     {
@@ -2083,6 +2134,8 @@ static void read_device_state(int d,
                 input->trigger = trigger_pressure(axes[2]);
                 if (axes[3] >= -32768)
                     input->trigger = fmax(input->trigger, raw_trigger(d, axes[3]));
+                if (bits & 32) input->shoulders |= command_button(d, pad ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER : 4);
+                if (bits & 64) input->shoulders |= command_button(d, pad ? SDL_CONTROLLER_BUTTON_RIGHTSHOULDER : 5);
                 if (dev_button(d, cfgFire >= 0 ? cfgFire : 0) || input->shot) *_fire = 1;
                 if (pad)
                     dirs_turn_or(cfg, dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_UP),
@@ -2162,32 +2215,53 @@ int InputSDL_DrillDevice(SDL_JoystickID id)
     return pref_auto(0) || (s_player_dev[0] >= 0 && s_dev_id[s_player_dev[0]] == id);
 }
 
+/* Convert a drill event only after consulting this pad's bindings. */
+int InputSDL_DrillButton(SDL_JoystickID id, int button)
+{
+    int d = dev_find_instance(id);
+    if (d < 0 || !InputSDL_DrillDevice(id) || (s_drillHeld >= 0 && s_drillHeld != d)) return -1;
+    int fire = cfg_button(d, dev_cfg(d), 0);
+    if (button == (fire < 0 ? 0 : fire)) return SDL_CONTROLLER_BUTTON_A;
+    if (button == (fire == 1 ? 0 : 1)) return SDL_CONTROLLER_BUTTON_B;
+    if (button == 0 || button == 1) return -1;
+    int command = command_button(d, button);
+    if (command) {
+        s_commandPad[d] |= command;
+        return -1;
+    }
+    if (!s_dev_gc[d] && button == 9) return SDL_CONTROLLER_BUTTON_START;
+    return button;
+}
+
 /* Read one active device, including its axes. Prefer the pad actually
  * pressing a button over another held stick. -1 means no pad. */
 int InputSDL_AnyPadControls(RealisticInput *input)
 {
-    static int held = -1;
     int state = -1;
     *input = (RealisticInput){0};
-    if (held >= 0 && !dev_open(held)) held = -1;
+    if (s_drillHeld >= 0 && !dev_open(s_drillHeld)) s_drillHeld = -1;
     for (int d = 0; d < INPUTSDL_MAX_DEVICES; d++) {
         /* A different stick can't take over on the release frame. */
-        if (!dev_open(d) || (held >= 0 && held != d)) continue;
+        if (!dev_open(d) || (s_drillHeld >= 0 && s_drillHeld != d)) continue;
         if (!InputSDL_DrillDevice(s_dev_id[d])) continue;
         RealisticInput sample = {0};
         int up = 0, down = 0, left = 0, right = 0, fire = 0;
         read_device_state(d, &up, &down, &left, &right, &fire, NULL, &sample);
-        /* The drill reserves X/Y/Start for its own commands. */
-        sample.shot = dev_button(d, 1);
-        fire = dev_button(d, 0) || sample.shot;
-        if (!fire && (state > 0 || (input->trigger && !(up || down || left || right)))) continue;
+        if (!sample.device) {
+            if (s_drillHeld == d) s_drillHeld = -1;
+            continue; /* browser already lost the device */
+        }
+        int button = cfg_button(d, dev_cfg(d), 0);
+        fire = dev_button(d, button < 0 ? 0 : button) || sample.shot;
+        if (!fire && !sample.shoulders && (state > 0 || (input->trigger && !(up || down || left || right)))) continue;
         state = control_bits(up, down, left, right, fire);
         *input = sample;
-        if (fire || held == d) {
-            held = fire ? d : -1;
+        if (fire || sample.shoulders || s_drillHeld == d) {
+            s_drillHeld = fire || sample.shoulders ? d : -1;
             break;
         }
     }
+    memset(s_commandPad, 0, sizeof s_commandPad);
     return state;
 }
 
@@ -2289,6 +2363,13 @@ void InputSDL_ClearKeyState(void)
     s_kbd_up = s_kbd_down = s_kbd_left = s_kbd_right = s_kbd_fire = 0;
     s_kbd_held_up = s_kbd_held_down = s_kbd_held_left = s_kbd_held_right = 0;
     s_kbd_fire_keys = 0;
+    memset(s_commandKey, 0, sizeof s_commandKey);
+    memset(s_commandTap, 0, sizeof s_commandTap);
+    memset(s_commandPad, 0, sizeof s_commandPad);
+    if (Realistic_Live()) {
+        Realistic_CancelInput(1);
+        Realistic_CancelInput(2);
+    }
     memset(s_shotKey, 0, sizeof s_shotKey);
     memset(s_shotPad, 0, sizeof s_shotPad);
     s_fire_event = s_fire_event_pad = 0;    /* a press from before is not one in what comes next */
@@ -2757,6 +2838,8 @@ void InputSDL_PostFrame(void)
     }
 
     if (realistic) {
+        aim[0].shoulders |= s_commandKey[0] | s_commandTap[0];
+        if (s_p2kbd_on) aim[1].shoulders |= s_commandKey[1] | s_commandTap[1];
         aim[0].shot |= s_shotKey[0];
         aim[1].shot |= s_shotKey[1];
         Realistic_Sample(1, aim[0], control_bits(p1_up, p1_down, p1_left, p1_right, p1_fire));
@@ -2764,6 +2847,8 @@ void InputSDL_PostFrame(void)
     }
     memset(s_shotKey, 0, sizeof s_shotKey);
     memset(s_shotPad, 0, sizeof s_shotPad);
+    memset(s_commandTap, 0, sizeof s_commandTap);
+    memset(s_commandPad, 0, sizeof s_commandPad);
     _pauseSkipRequested = (uint16_t)(skip ? 1 : 0);
 
     /* SWOS reads P1 from JOY1DAT (Amiga Port 1) and P2 from JOY0DAT

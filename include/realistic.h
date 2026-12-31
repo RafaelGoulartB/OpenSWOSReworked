@@ -8,7 +8,11 @@ typedef struct {
     int32_t x, y;
     int shot;
     double travel, trigger; /* 0..1 after calibration. Zero travel leaves the D-pad available. */
+    int shoulders, device; /* Local action bits and SDL instance + 1, or zero. */
 } RealisticInput;
+
+enum { REAL_LB = 1, REAL_RB = 2 };
+void Realistic_CancelInput(int player);
 
 enum { REAL_PASS_DEFAULT = 8, REAL_PASS_MAX_TICKS = 15 };
 enum { REAL_PASS_POWER_MIN = 80, REAL_PASS_POWER_DEFAULT = 110, REAL_PASS_POWER_MAX = 140,

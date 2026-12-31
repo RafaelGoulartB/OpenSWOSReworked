@@ -26,7 +26,7 @@ for (const page of ['training', 'match']) {
       const pads = standard ? [structuredClone(pad), null, pad] : [pad];
       pad.index = pads.length - 1;
       const log = [];
-      let samples = 0;
+      let samples = 0, commands = 0;
       const { promise, resolve, reject } = Promise.withResolvers();
       const Module = {
         get arguments() { return ['--realistic-selftest']; }, set arguments(_) {},
@@ -46,6 +46,14 @@ for (const page of ['training', 'match']) {
         printErr(line) { log.push(line); },
         onAbort: reject,
       };
+      Module.testDisconnect = () => { pad.connected = false; };
+      if (!axisRT) Module.testButtons = (shoulders, pass) => {
+        commands++;
+        for (const [button, value] of [[0, pass], [4, shoulders & 1], [5, (shoulders >> 1) & 1]]) {
+          pad.buttons[button] = { value, pressed: !!value };
+        }
+        pad.timestamp++;
+      };
       // Skip the local folder picker when running the synthetic 11v11 test.
       Module.preRun.push = function(fn) {
         if (!String(fn).includes('match-assets')) Array.prototype.push.call(this, fn);
@@ -61,6 +69,7 @@ for (const page of ['training', 'match']) {
       runInNewContext(script, env, { filename: page + '.js', displayErrors: false });
       const result = await promise;
       assert.ok(samples > 0, 'engine must poll the simulated device');
+      if (!axisRT) assert.ok(commands >= 8, 'engine must poll shoulders and combination');
       assert.equal(result, 'REALISTIC PASS (0 failures)', log.join('\n'));
     });
   }
