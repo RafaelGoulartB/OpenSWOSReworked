@@ -223,15 +223,7 @@ static PassDirection passDirection(TeamGeneralInfo *team, Sprite *player, Realis
     return (PassDirection){x / length, y / length, target};
 }
 
-/* One dot per pixel on the longer axis, even at shallow angles. */
-static void arrowStroke(int x, int y, int dx, int dy, void (*dot)(int, int))
-{
-    int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-    for (int i = 1; i <= steps; i++)
-        dot(x + (int)round((double)i * dx / steps), y + (int)round((double)i * dy / steps));
-}
-
-void Realistic_DrawPassArrow(int bx, int by, void (*dot)(int, int))
+void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int))
 {
     TeamGeneralInfo *team = possession.team;
     if (!Realistic_Live() || !team || !team->playerNumber || !outfielder(possession.player) ||
@@ -241,7 +233,7 @@ void Realistic_DrawPassArrow(int bx, int by, void (*dot)(int, int))
 
     PassDirection d = passDirection(team, possession.player, b->last);
     /* Leave a gap at the ball. If aiming through the carrier, slide the
-     * arrow along the same ray until it clears the player and marker. */
+     * line along the same ray until it clears the player and marker. */
     int px = possession.player->x.s.i - _ballSprite.x.s.i;
     int py = possession.player->y.s.i - _ballSprite.y.s.i + 2;
     int start = 6;
@@ -249,12 +241,13 @@ void Realistic_DrawPassArrow(int bx, int by, void (*dot)(int, int))
         double y = i * d.y - py;
         if (fabs(i * d.x - px) <= 6 && y >= -25 && y <= 2) start = i + 1;
     }
-    int tx = (int)round((start + 12) * d.x), ty = (int)round((start + 12) * d.y);
-    dot(bx + tx, by + ty);
-    arrowStroke(bx + tx, by + ty, (int)round(start * d.x) - tx, (int)round(start * d.y) - ty, dot);
-    for (int wing = -1; wing <= 1; wing += 2)
-        arrowStroke(bx + tx, by + ty, (int)round(-3.5 * d.x - wing * 2.5 * d.y),
-                    (int)round(-3.5 * d.y + wing * 2.5 * d.x), dot);
+
+    /* A single white stroke, one pixel wide at every angle. */
+    int x = (int)round(start * d.x), y = (int)round(start * d.y);
+    int dx = (int)round((start + 12) * d.x) - x, dy = (int)round((start + 12) * d.y) - y;
+    int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+    for (int i = 0; i <= steps; i++)
+        dot(bx + x + (int)round((double)i * dx / steps), by + y + (int)round((double)i * dy / steps));
 }
 
 int Realistic_Pass(TeamGeneralInfo *team, Sprite *player)

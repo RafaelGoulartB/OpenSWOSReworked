@@ -2116,7 +2116,7 @@ void DarkenRectangle(uint16_t spriteIndex, int16_t x, int16_t y)
 }
 
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
-static void passArrowPixel(int x, int y)
+static void passLinePixel(int x, int y)
 {
     uint8_t *fb = (uint8_t *)_frontbufferBasePtr;
     if (fb && x >= 0 && x < _screen_width && y >= 0 && y < _screen_height)
@@ -2291,7 +2291,7 @@ void DrawQueuedSprites(void)
     }
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
     /* Use the actual ball centre, but keep the guide above the carrier. */
-    if (ballDrawn) Realistic_DrawPassArrow(bx, by, passArrowPixel);
+    if (ballDrawn) Realistic_DrawPassLine(bx, by, passLinePixel);
 #endif
 #ifdef SWOS_SDL_BUILD
     { extern void ModHooks_SpritesEnd(void); ModHooks_SpritesEnd(); }   /* (a mod's: mod_hooks.h) */

@@ -16,7 +16,7 @@ int Realistic_Pass(TeamGeneralInfo *team, Sprite *player);
 int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy);
 
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
-void Realistic_DrawPassArrow(int bx, int by, void (*dot)(int, int));
+void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int));
 int Realistic_Training(int test);
 void Realistic_Begin(void);
 void Realistic_Stop(void);

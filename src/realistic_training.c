@@ -130,20 +130,19 @@ static void passUpfield(void)
     tick(0);
 }
 
-/* The farthest pixel from the ball is the tip of the arrow. */
-static int tipX, tipY;
-static void recordArrow(int x, int y)
+/* Measure the end of the guide and check that each pixel belongs to the line. */
+static int endX, endY, linePixels;
+static void recordLine(int x, int y)
 {
-    if (x * x + y * y > tipX * tipX + tipY * tipY) {
-        tipX = x;
-        tipY = y;
-    }
+    endX = x;
+    endY = y;
+    linePixels++;
 }
-static int hasArrow(void)
+static int hasPassLine(void)
 {
-    tipX = tipY = 0;
-    Realistic_DrawPassArrow(0, 0, recordArrow);
-    return tipX || tipY;
+    linePixels = 0;
+    Realistic_DrawPassLine(0, 0, recordLine);
+    return linePixels > 0;
 }
 
 /* Exercise the game input path, including alternate-team polling. */
@@ -282,29 +281,29 @@ static int selftest(void)
         opts.pass_assist = assist ? REAL_PASS_DEFAULT : 0;
         startDrill(0);
         play(10, 0);
-        CHECK(!hasArrow());
+        CHECK(!hasPassLine());
         play(2, MATCH_FIRE);
         place(_topTeamData.spritesTable[4], 437, 449);
         RealisticInput stick = {30000, 3600};
         Realistic_Sample(1, stick, MATCH_RIGHT | MATCH_FIRE);
-        CHECK(hasArrow() && tipX == 18 && tipY == (assist ? 0 : 2));
+        CHECK(hasPassLine() && linePixels == 13 && endX == 18 && endY == (assist ? 0 : 2));
         CHECK(!_topTeamData.passToPlayerPtr && !_topTeamData.passingToPlayer);
         tickInput(MATCH_RIGHT, stick);
         CHECK(_ballSprite.deltaX.raw > 0 &&
-              fabs((double)_ballSprite.deltaY.raw / _ballSprite.deltaX.raw * tipX - tipY) <= 0.5);
-        CHECK(!hasArrow());
+              fabs((double)_ballSprite.deltaY.raw / _ballSprite.deltaX.raw * endX - endY) <= 0.5);
+        CHECK(!hasPassLine());
     }
     startDrill(0);
     play(10, 0);
     Realistic_Sample(1, (RealisticInput){0}, MATCH_UP | MATCH_FIRE);
-    CHECK(hasArrow() && !tipX && tipY < -24); /* clears the player marker */
+    CHECK(hasPassLine() && linePixels == 13 && !endX && endY < -24); /* clears the player marker */
     Realistic_Sample(1, (RealisticInput){.shot = 1}, MATCH_FIRE);
-    CHECK(!hasArrow());
+    CHECK(!hasPassLine());
     _topTeamData.playerNumber = 2;
     Realistic_Sample(2, (RealisticInput){0}, MATCH_FIRE);
-    CHECK(hasArrow() && tipX > 0 && !tipY); /* neutral, second controller */
+    CHECK(hasPassLine() && endX > 0 && !endY); /* neutral, second controller */
     _topTeamData.playerNumber = 0;
-    CHECK(!hasArrow());
+    CHECK(!hasPassLine());
     opts.pass_assist = 0;
 
     /* No target, even straight at a teammate. Compare actual stopping
@@ -539,7 +538,7 @@ static void pixel(void *ctx, int32_t x, int32_t y, int32_t ink)
     SDL_RenderDrawPoint(renderer, x, y);
 }
 static void text(int x, int y, const char *str, int rgb) { Micro_Text(x, y, str, pixel, &rgb); }
-static void passArrowPixel(int x, int y)
+static void passLinePixel(int x, int y)
 {
     if (x > 10 && x < 350 && y > 29 && y < 249)
         SDL_RenderDrawPoint(renderer, x, y);
@@ -615,7 +614,7 @@ static void drawDrill(int pressure, int count, int best, const char *status, int
     box(bx + 1, by, 1, 2, Ink);
     if (!paused) {
         color(White);
-        Realistic_DrawPassArrow(bx, by, passArrowPixel);
+        Realistic_DrawPassLine(bx, by, passLinePixel);
     }
     text(10, 11, pressure ? "REALISTIC  /  4 X 3" : "REALISTIC  /  LIVRE", Mint);
     text(180 - Micro_Width(status) / 2, 11, status, Gold);
