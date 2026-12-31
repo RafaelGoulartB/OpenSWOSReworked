@@ -125,7 +125,11 @@ int32_t AssetsCheck_PcFromSwos2020(void)
     static int32_t s_known = -1;
     char path[1024], line[1200], section[32] = "";
     FILE *f;
+#ifdef SWOS_WASM_BUILD
+    const char *dir = ".";  /* local_match.js imports the selected folder at the root of MEMFS. */
+#else
     const char *dir = swos_assets_dir();
+#endif
     if (s_known >= 0)
         return s_known;
     s_known = 0;

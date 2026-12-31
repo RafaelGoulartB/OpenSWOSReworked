@@ -565,9 +565,10 @@ int swos_io_save(const uint8_t *name, const uint8_t *buf, uint32_t size)
 
 /* ---- Data root + save durability (see swos_io.h) -------------------- */
 
-#if !defined(SWOS_WASM_BUILD) && !defined(SWOS_SWITCH_BUILD)
+#ifndef SWOS_SWITCH_BUILD
 #include <dirent.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 /* Find `rel` under `root` matching every component without regard to case,
  * writing the real path to out. 0 when it is there. An exact stat first: that
@@ -780,10 +781,12 @@ int _gNoAmigaScreens;
 
 int swos_data_exists(const char *rel)
 {
-#if defined(SWOS_WASM_BUILD) || defined(SWOS_SWITCH_BUILD)
+#ifdef SWOS_SWITCH_BUILD
     (void)rel;
     return 1;
 #else
+    /* Browser builds also have a filesystem. A PC-only import has neither
+     * sound/SFX.SNG nor the Amiga disk screens, so probe it like a desktop. */
     char buf[1024], found[1024];
     const char *p = swos_data_path(rel, buf, (uint32_t)sizeof buf);
     if (p == buf)

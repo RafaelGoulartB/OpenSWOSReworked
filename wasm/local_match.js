@@ -43,7 +43,8 @@ Module['preRun'].push(function chooseMatchAssets() {
       <strong>OpenSWOS · REALISTIC</strong>
     </header>
     <h1 id="matchTitle">Amistoso 11 × 11</h1>
-    <p>Escolha a pasta <code>assets</code> criada pelo OpenSWOS Setup com sua cópia do SWOS 96/97.
+    <p>Escolha a pasta <code>assets</code> criada pelo OpenSWOS Setup.
+       A versão de PC pode usar apenas <code>sound_dos</code> para o áudio.
        No menu do jogo, entre em <b>Friendly</b> e escolha os dois times.</p>
     <small>Mire com o analógico ou as setas. Segure A (Ctrl no teclado) e solte para passar.
       Chute com B (X no teclado). Em Options → Settings → Gameplay, ajuste a força em
@@ -86,15 +87,22 @@ Module['preRun'].push(function chooseMatchAssets() {
   document.body.appendChild(dialog);
   dialog.showModal();
 
-  // Only read files belonging to the first-level setup directories. Ignore
-  // saves, executables, mods and settings even if a whole installation is chosen.
+  // Keep Setup's names in the case used by the engine on MEMFS. ASSETS.ini
+  // tells it when the PC data needs the larger SWOS 2020 pitch loader.
+  // Ignore saves, executables, mods, SWOS.ini and unrelated directories.
   function matchPath(file) {
     const parts = file.webkitRelativePath.split('/').slice(1);
     const leaf = parts.pop();
     const dir = parts.join('/').toLowerCase();
     if (!leaf || !file.size || !/^[^/\\:]+\.[a-z0-9]+$/i.test(leaf)) return '';
+    if (!dir && /^assets\.ini$/i.test(leaf)) return 'ASSETS.ini';
     if (dir === 'data_json/teams' && /\.json$/i.test(leaf)) return dir + '/' + leaf;
+    if ((/^sound_dos\/(fx|hard|pierce)$/.test(dir) && /\.raw$/i.test(leaf)) ||
+        (dir === 'sound_dos' && /^(menu\.xmi|sample\.ad|menu\.mp3|title\.mp3)$/i.test(leaf)) ||
+        (dir === 'grafs_2020' && /\.(dat|blk|256)$/i.test(leaf)))
+      return dir + '/' + leaf.toLowerCase();
     if ((dir === 'data' && /^(team\.\d{3}|poolplyr\.dat|\w+\.tmd)$/i.test(leaf)) ||
+        (dir === 'grafs_dos' && /\.(dat|blk|256)$/i.test(leaf)) ||
         (/^(grafs|grafs_aga)$/.test(dir) && /\.(raw|map)$/i.test(leaf)) ||
         (dir === 'sound' && /\.(ins|sng|in1|in2|wav)$/i.test(leaf)))
       return dir + '/' + leaf.toUpperCase();
@@ -108,13 +116,26 @@ Module['preRun'].push(function chooseMatchAssets() {
       if (path) files.set(path, file);
     }
     input.value = '';
-    const missing = ['SWCPICH1.MAP', 'MENUS.RAW', 'CJCTEAM1.RAW'].filter(
+    // Check the mandatory menu and pitch cache before starting WASM main.
+    const missing = ['SWCPICH1.MAP', 'SWCPICH2.MAP', 'SWCPICH3.MAP', 'SWCPICH4.MAP',
+      'SWCPICH5.MAP', 'SWCPICH6.MAP', 'MENUS.RAW', 'MENUS2.RAW', 'MENUBG.RAW',
+      'CJCGRAFS.RAW', 'CJCBENCH.RAW', 'CJCBITS.RAW', 'CJCTEAM1.RAW', 'CJCTEAM2.RAW',
+      'CJCTEAM3.RAW', 'CJCTEAMG.RAW', 'SOCCER_S.RAW'].filter(
       name => !files.has('grafs/' + name) && !files.has('grafs_aga/' + name));
-    if (!files.has('data/TEAM.000')) missing.push('data/TEAM.000');
+    for (const path of ['data/TEAM.000', 'data/TEAM.008', 'data/POOLPLYR.DAT']) {
+      if (!files.has(path)) missing.push(path);
+    }
     if (missing.length) {
-      status.textContent = 'Pasta incompleta. Não encontrei ' + missing.join(', ') +
+      status.textContent = 'Pasta incompleta. Não encontrei ' + missing.slice(0, 3).join(', ') +
+                           (missing.length > 3 ? ' e mais ' + (missing.length - 3) + ' arquivos' : '') +
                            '. Escolha a pasta assets inteira do OpenSWOS Setup.';
       return;
+    }
+    // SFX.SNG signals a complete Amiga bank to the engine. A partial bank
+    // should fall back to PC audio just like a PC-only installation.
+    if (!['SFX.SNG', 'SFX.IN1', 'SFX.IN2', 'MENU.SNG', 'MENU.INS'].every(
+          name => files.has('sound/' + name))) {
+      for (const path of files.keys()) if (path.startsWith('sound/')) files.delete(path);
     }
     button.disabled = true;
     const loaded = [];
@@ -122,7 +143,8 @@ Module['preRun'].push(function chooseMatchAssets() {
       for (const [path, file] of files) {
         status.textContent = 'Lendo arquivos… ' + loaded.length + ' / ' + files.size;
         const bytes = new Uint8Array(await file.arrayBuffer());
-        FS.mkdirTree('/' + path.substring(0, path.lastIndexOf('/')));
+        const slash = path.lastIndexOf('/');
+        if (slash > 0) FS.mkdirTree('/' + path.slice(0, slash));
         FS.writeFile('/' + path, bytes);
         loaded.push(path);
       }

@@ -99,7 +99,7 @@ const char *swos_data_path_base(const char *rel, char *buf, uint32_t buf_sz);
 const char *swos_data_relative(const char *path);
 
 /* Whether a data file is there at all, in the assets folder or beside the
- * binary, any case. Always 1 on the targets with no assets folder. */
+ * binary, any case. WASM checks its in-memory files. Always 1 on Switch. */
 int swos_data_exists(const char *rel);
 
 /* Set at startup when the data setup was given the PC game but not the Amiga
