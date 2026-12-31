@@ -9,6 +9,7 @@
  */
 
 #include "game_timers.h"
+#include "realistic_offside.h"
 #include "dos_sound.h"
 #include "game_types.h"
 #include "netplay_match.h"    /* NetplayMatch_IsLive: no goal replay online (SDL) */
@@ -811,7 +812,7 @@ void CheckIfBallOutOfPlay(void)
     d1 -= 1;
 
     /* --- Check if ball is in goal window: Z <= 15, X in [302..366] --- */
-    if (d3 <= 15 && d1 >= 302 && d1 <= 366) {
+    if (d3 <= 15 && d1 >= 302 && d1 <= 366 && !Offside_DirectGoal()) {
         if (d2 <= 449) {
             /* Ball above centerline — goal at top */
             a6 = &_bottomTeamData;

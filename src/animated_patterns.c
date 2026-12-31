@@ -24,6 +24,7 @@
 #ifdef SWOS_SDL_BUILD
 #include "mod_api.h"
 #include "mod_hooks.h"
+#include "realistic_view.h"
 #endif
 
 /* ---- external asm globals ---- */
@@ -219,6 +220,15 @@ static void drawPatternFromIndex(uint16_t patternIndex)
                     return;             /* the map draws nothing in this cell */
             }
             if (tile) spr->sprData = tile;
+#ifndef SWOS_DET_PROBE
+            if (RealView_Zoomed()) {
+                /* Use the very same tile edges as the static crowd. */
+                const D8 frame = {(uint8_t *)_frontbufferBasePtr, FRONTBUFFER_ROW_STRIDE_BYTES,
+                                  _screen_width, _screen_height};
+                if (frame.fb) RealView_Tile(&frame, pixelX, pixelY, tile);
+                return;
+            }
+#endif
         }
     }
 #else

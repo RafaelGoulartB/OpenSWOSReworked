@@ -5,12 +5,14 @@
  */
 #include "update_players.h"
 #include "realistic.h"
+#include "realistic_offside.h"
 #include "dos_sound.h"
 #include "dos_mode.h"       /* _gDosGameplay: the DOS-only clear on the keeper handoff */
 #include "ball_physics.h"
 #include "ball_possession.h"
 #include "contest_log.h"    /* --contest-log: reads only, changes nothing */
 #include "goalkeeper.h"
+#include "realistic_keeper.h"
 #include "tackle_foul.h"
 #include "headers.h"
 extern int32_t _gsKeeperLooseBallMinDeltaZ;   /* the keeper's loose ball -- dos_gameplay.c */
@@ -487,6 +489,13 @@ not_in_penalty:
 
         if (_gameStatePl != ST_GAME_IN_PROGRESS)
             goto not_controlled_player;
+
+        if (Realistic_Live() && !_penalty && !player->sentAway) {
+        realistic_keeper:
+            if (RealKeeper_Play(team, player))
+                goto prepare_catch_pose;
+            goto clamp_keeper_y_min;
+        }
 
         /* Ball in penalty area check for this team */
         ballX = ball->x.s.i;
@@ -1133,6 +1142,9 @@ not_in_penalty:
             if (team->field_46)
                 goto finalize;
 
+            if (Realistic_Live() && !_penalty && !player->sentAway)
+                goto realistic_keeper;
+
             /* ball_vert_motion_gate */
             if (team == &_bottomTeamData) {
                 if (ball->deltaY.raw <= 0)
@@ -1375,6 +1387,10 @@ not_in_penalty:
         /* AI controls */
         if (team->playerNumber == 0 && !(Realistic_Live() && Realistic_AI(team, player))) {
             AI_SetControlsDirection(team);
+            if (player->playerOrdinal == 1 && _gameState == ST_KEEPER_HOLDS_BALL &&
+                _gameStatePl == ST_WAITING_ON_PLAYER && team == _lastTeamPlayedBeforeBreak &&
+                !_playingPenalties && !_penalty && !_inSubstitutesMenu && _stoppageTimerActive >= 60)
+                RealKeeper_Distribute(team);
         }
 
         /* update_control_flags_from_ball_state */
@@ -1601,6 +1617,7 @@ not_in_penalty:
                 goto abort_quick_pass;
 
             /* execute_pass_and_update_context */
+            if (Realistic_Live() && Offside_Touch(team, player)) goto finalize;
             _lastTeamPlayed = team;
             _lastPlayerPlayed = player;
             _penalty = 0;
@@ -1619,6 +1636,7 @@ not_in_penalty:
                 ModMatch_Event(19 /* MODEVENT_PENALTY_KICK */, team->teamNumber, ModMatch_PlayerIndex(player), 0);
 
             _gameStatePl = ST_GAME_IN_PROGRESS;
+            if (Realistic_Live()) Offside_Kick(team, player);
             _gameState = ST_GAME_IN_PROGRESS;
             team->ballInPlay = 1;
             team->ballOutOfPlay = 1;
@@ -1656,6 +1674,7 @@ not_in_penalty:
                 goto handle_fire_for_tackle_or_header;
 
             /* execute_shot_and_update_context */
+            if (Realistic_Live() && Offside_Touch(team, player)) goto finalize;
             _lastTeamPlayed = team;
             _lastPlayerPlayed = player;
             _penalty = 0;
@@ -1673,6 +1692,7 @@ not_in_penalty:
                 ModMatch_Event(19 /* MODEVENT_PENALTY_KICK */, team->teamNumber, ModMatch_PlayerIndex(player), 0);
 
             _gameStatePl = ST_GAME_IN_PROGRESS;
+            if (Realistic_Live()) Offside_Kick(team, player);
             _gameState = ST_GAME_IN_PROGRESS;
             team->ballInPlay = 1;
             team->ballOutOfPlay = 1;
@@ -2028,6 +2048,7 @@ not_in_penalty:
             int16_t opponentHadBall = team->opponentsTeam->playerHasBall;
             if (Realistic_Live() && !Realistic_Slide(team, player))
                 goto tackle_off_ball_foul_check;
+            if (Realistic_Live() && Offside_Touch(team, player)) goto finalize;
             _lastTeamPlayed = team;
             _lastPlayerPlayed = player;
             _penalty = 0;
@@ -2037,6 +2058,7 @@ not_in_penalty:
             else
                 PlayerTackledTheBallStrong(player, team);
             if (Realistic_Live()) Realistic_SlideBall(team, player);
+            if (Realistic_Live()) Offside_Kick(team, player);
 
             team->lastHeadingTacklingPlayer = player;
             team->passKickTimer = 25;
@@ -2083,11 +2105,13 @@ not_in_penalty:
         if (team->currentAllowedDirection < 0) goto finalize;
         {
             int16_t d0 = player->direction;
+            if (Realistic_Live() && Offside_Touch(team, player)) goto finalize;
             _lastTeamPlayed = team;
             _lastPlayerPlayed = player;
             _penalty = 0;
             _playerHadBall = 1;
             PlayerHittingStaticHeader(player, team);
+            if (Realistic_Live()) Offside_Kick(team, player);
             team->passKickTimer = 25;
             {
                 TeamGeneralInfo *opp = team->opponentsTeam;
@@ -2154,11 +2178,13 @@ not_in_penalty:
         if ((uint32_t)player->ballDistance > 64) goto finalize;
         if (ball->z.s.i < 8 || ball->z.s.i > 15) goto finalize;
         {
+            if (Realistic_Live() && Offside_Touch(team, player)) goto finalize;
             _lastTeamPlayed = team;
             _lastPlayerPlayed = player;
             _penalty = 0;
             _playerHadBall = 1;
             PlayerHittingJumpHeader(player, team);
+            if (Realistic_Live()) Offside_Kick(team, player);
             team->passKickTimer = 25;
             {
                 TeamGeneralInfo *opp = team->opponentsTeam;

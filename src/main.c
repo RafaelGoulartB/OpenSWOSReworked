@@ -247,6 +247,7 @@ static void print_usage(const char *argv0)
         "                            game at 60 Hz) or MOON (the Amiga's, a moon's gravity).\n"
         "                            REALISTIC uses 50 Hz and new offline outfield rules.\n"
         "  --realistic-training      Play a 4v3 possession drill without the original data.\n"
+        "  --realistic-sim [seconds [file.ini]] Run a CPU match with optional offline tactics.\n"
         "  --realistic-selftest      Check the offline movement, receiving and marking rules.\n"
         "  --dos-gameplay=<on|off>   Use the DOS version's gameplay tuning: a 70 Hz\n"
         "                            game tick (movement scaled 41/64 so it doesn't\n"
@@ -757,6 +758,28 @@ int main(int argc, char **argv)
 #endif
     std_streams();
 #ifndef SWOS_DET_PROBE
+    if (argc >= 2 && !strcmp(argv[1], "--realistic-sim")) {
+        char *end = NULL;
+        long seconds = argc >= 3 ? strtol(argv[2], &end, 10) : 300;
+        if (argc > 4 || (end && *end) || seconds < 1 || seconds > 5400) {
+            fprintf(stderr, "Use --realistic-sim [seconds [file.ini]] with 1 to 5400 seconds.\n");
+            return 2;
+        }
+        if (argc == 4) {
+            /* Only an explicit profile can affect the benchmark. Do not
+             * write back settings or load the user's game directory. */
+            FILE *file = fopen(argv[3], "r");
+            if (!file) { perror(argv[3]); return 2; }
+            fclose(file);
+            static PlatformInitOptions profile = {.pass_power = REAL_PASS_POWER_DEFAULT,
+                                                  .pass_assist = REAL_PASS_DEFAULT};
+            extern PlatformInitOptions *g_arcadeOpts;
+            Settings_Load(&profile, argv[3]);
+            g_arcadeOpts = &profile;
+        }
+        Gameplay_SetStyle(GAMEPLAY_REALISTIC);
+        return Realistic_Simulate((int)seconds);
+    }
     if (argc == 2 && !strcmp(argv[1], "--realistic-selftest"))
         return Realistic_Training(1);
 #endif

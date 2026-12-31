@@ -18,7 +18,7 @@ function file(name, data = 'test') {
   };
 }
 
-async function load(files) {
+async function load(files, network) {
   const nodes = {}, log = [];
   class Element {
     querySelector(key) { return nodes[key] ??= new Element(); }
@@ -36,7 +36,8 @@ async function load(files) {
   const print = line => log.push(line);
   const box = {
     document, navigator: { userAgent: 'test' },
-    location: { href: 'file:///index.html', protocol: 'file:', search: '?env=SWOS_LAUNCHER_SETTINGS_TEST=1' },
+    location: { href: network ? 'http://localhost/index.html' : 'file:///index.html',
+      protocol: network ? 'http:' : 'file:', search: '?env=SWOS_LAUNCHER_SETTINGS_TEST=1' },
     console, performance, URL, URLSearchParams, WebAssembly, Blob, TextEncoder, TextDecoder,
     Response, Request, fetch, atob, btoa, crypto: webcrypto, setTimeout, clearTimeout, setInterval, clearInterval,
     Module: { canvas: new Element(), print, printErr: print },
@@ -45,6 +46,10 @@ async function load(files) {
   runInNewContext(script, box, { filename: 'local-match.js' });
   for (let n = 0; !nodes.input && n < 200; n++) await delay(25);
   assert.ok(nodes.input, 'folder picker opened');
+  if (network) {
+    assert.match(nodes['#matchDownload'].innerHTML, /bloqueou o controle/);
+    assert.match(nodes['#matchDownload'].innerHTML, /download="OpenSWOS-Realistic-V2.html"/);
+  }
   nodes.input.files = [file('save/ignored.CAR')];
   await nodes.input.change();
   assert.match(nodes['[role=status]'].textContent, /Pasta incompleta/);
@@ -69,7 +74,9 @@ for (const kind of ['PC', 'SWOS 2020', 'PC with incomplete Amiga audio', 'Amiga'
       for (const n of ['SFX.SNG', 'SFX.IN1', 'MENU.SNG', 'MENU.INS']) files.push(file('sound/' + n));
     }
     if (amiga) files.push(file('sound/sfx.in2'), file('grafs/loader1.raw'));
-    const { fs, log } = await load(files);
+    const { fs, log } = await load(files, kind === 'SWOS 2020');
+    const menu = fs.readFile('/data_json/menus/openswos/settingsMenu.json', { encoding: 'utf8' });
+    assert.match(menu, /settingsMenu_realistic_OnSelect/);
     assert.equal(log.includes('no Amiga music or effects'), !amiga);
     assert.equal(log.includes('no Amiga loading screens'), !amiga);
     assert.equal(log.includes('PC data was made from SWOS 2020'), kind === 'SWOS 2020');

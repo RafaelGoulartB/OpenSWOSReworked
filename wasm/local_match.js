@@ -4,7 +4,7 @@ Module['arguments'] = ['--gameplay=realistic', '--no-intro', '--no-image-reels',
 Module['preRun'] = Module['preRun'] || [];
 Module['preRun'].push(function chooseMatchAssets() {
   addRunDependency('match-assets');
-  document.title = 'OpenSWOS · Amistoso';
+  document.title = 'OpenSWOS · REALISTIC V2 · Amistoso';
   const dialog = document.createElement('dialog');
   dialog.id = 'matchAssets';
   dialog.lang = 'pt-BR';
@@ -40,21 +40,31 @@ Module['preRun'].push(function chooseMatchAssets() {
         </g>
         <circle cx="27" cy="18" r="2" fill="#ffda60"/>
       </svg>
-      <strong>OpenSWOS · REALISTIC</strong>
+      <strong>OpenSWOS · REALISTIC V2</strong>
     </header>
     <h1 id="matchTitle">Amistoso 11 × 11</h1>
     <p>Escolha a pasta <code>assets</code> criada pelo OpenSWOS Setup.
        A versão de PC pode usar apenas <code>sound_dos</code> para o áudio.
        No menu do jogo, entre em <b>Friendly</b> e escolha os dois times.</p>
-    <small>Mire com o analógico ou as setas. Segure A (Ctrl no teclado) e solte para passar.
-      Chute com B (X no teclado). Em Options → Settings → Gameplay, ajuste a força em
-      Realistic Pass Power e a assistência em Realistic Pass Assist. Para ocultar a linha de mira,
-      selecione OFF em Options → Settings → Display → Realistic Pass Line.</small>
+    <small>Mire com o analógico esquerdo ou as setas. Segure A (Ctrl) para passar ou B (X)
+      para chutar e solte para bater. A duração define a força. Os comandos entre parênteses
+      são do teclado.</small>
     <details>
-      <summary>Como pedir apoio no ataque</summary>
+      <summary>Passes, cruzamentos e finalizações</summary>
+      <small>Y (G) lança em profundidade. Use LB + Y (Z + G) para levantar a bola e RB + A
+      (V + Ctrl) para um passe forte. X (B) cruza. Dois toques fazem um cruzamento rasteiro.</small>
+      <small>Combine B (X) com RB (V) para colocar, LB (Z) para encobrir ou RT (Shift) para
+      chutar forte. Toque duas vezes em B para bater rasteiro ou aperte antes de receber para
+      finalizar de primeira.</small>
+    </details>
+    <details>
+      <summary>Apoio, condução e drible</summary>
       <small>Toque em LB (Z) para pedir uma infiltração ou em RB (V) para chamar um companheiro
       para perto. Para fazer uma tabela, segure LB (Z) e passe com A (Ctrl). Quem fez o passe
       corre para receber de volta.</small>
+      <small>LT (C) protege a bola. LT + RT (C + Shift) permite conduzir com toques curtos.
+      Mova o analógico direito (I J K L) para cortar ou faça isso com RT (Shift) para dar
+      um toque longo. Para fingir um chute, aperte o passe antes de soltar o chute ou vice-versa.</small>
     </details>
     <details>
       <summary>Como defender</summary>
@@ -62,6 +72,12 @@ Module['preRun'].push(function chooseMatchAssets() {
       Use A (Ctrl) para o bote e B (X) para o carrinho. Troque com LB (Z) ou aponte o analógico
       direito (I J K L). Segure RB (V) para pedir pressão e Y (G) para chamar o goleiro.
       A tecla R abre o replay.</small>
+    </details>
+    <details>
+      <summary>Assistência, câmera e táticas</summary>
+      <small>Em Options → Settings → REALISTIC V2, ajuste a assistência de chute, o
+      impedimento, a câmera, o radar e o plano de cada equipe. Abra Passing para ajustar
+      a força, a assistência dos passes e a linha de mira. Use 0 para mirar manualmente.</small>
     </details>
     <input type="file" webkitdirectory multiple hidden>
     <button type="button">Escolher pasta assets</button>
@@ -81,7 +97,11 @@ Module['preRun'].push(function chooseMatchAssets() {
   const status = dialog.querySelector('[role=status]');
   const offline = dialog.querySelector('#matchDownload');
   if (location.protocol !== 'file:') {
-    offline.innerHTML = '<a href="index.html" download="OpenSWOS-Realistic.html">Baixar para jogar offline</a>';
+    let canReadPad = false;
+    try { canReadPad = !!navigator.getGamepads?.(); } catch (error) { /* Access denied by the browser. */ }
+    offline.innerHTML = (canReadPad ? '' :
+      'Este navegador bloqueou o controle na rede. Baixe o jogo e abra o arquivo neste PC ou use o teclado.<br>') +
+      '<a href="index.html" download="OpenSWOS-Realistic-V2.html">Baixar para jogar offline</a>';
   }
   dialog.addEventListener('cancel', function (event) { event.preventDefault(); });
   document.body.appendChild(dialog);

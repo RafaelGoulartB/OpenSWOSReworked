@@ -2,6 +2,7 @@
  * steer each idle player with the usual acceleration and pitch physics. */
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
 #include "realistic_attack.h"
+#include "realistic_v2.h"
 #include "ball_physics.h"
 #include "player_positioning.h"
 #include <math.h>
@@ -26,12 +27,16 @@ static struct {
     Sprite *carrier, *passer;
     Point ball, anchor[11];
     Run run[11];
-    int positions[11], review, depthRest, widest, inBox;
+    int positions[11], review, depthRest, widest, inBox, transition;
     int pendingLB, combination, request;
     int messageTicks, called;
     const char *message;
 } attack;
 static int drill;
+/* A standing tackle releases the old carrier before registering the new
+ * one. Remember the last side through that gap and short loose balls. */
+static TeamGeneralInfo *lastSide;
+static int looseTicks;
 
 static int pitchY(int y) { return attack.team == &_topTeamData ? y : 898 - y; }
 static Point here(const Sprite *p) { return (Point){p->x.s.i, pitchY(p->y.s.i)}; }
@@ -55,7 +60,26 @@ static int wing(int pos) { return pos == POS_LEFT_WING || pos == POS_RIGHT_WING;
 static int fullback(int pos) { return pos == POS_LEFT_BACK || pos == POS_RIGHT_BACK; }
 
 void Attack_Reset(void) { memset(&attack, 0, sizeof attack); }
-void Attack_Drill(int on) { drill = on; }
+void Attack_Drill(int on)
+{
+    drill = on;
+    lastSide = NULL;
+}
+
+int Attack_InDrill(void) { return drill; }
+static int orderFor(int i) { return drill ? ORDER_AUTO : Real_Plan(attack.team)->order[i]; }
+
+/* The original lookup uses the team address to mirror the pitch. Keep
+ * that identity, selecting the other table only for this single read. */
+static Point formation(TeamGeneralInfo *team, int ordinal, int shape)
+{
+    Sprite slot = {.playerOrdinal = ordinal};
+    int saved = team->tactics;
+    if (shape >= 1 && shape <= 12) team->tactics = shape - 1;
+    SetPlayerWithNoBallDestination(&slot, team, _ballSprite.x.s.i, _ballSprite.y.s.i);
+    team->tactics = saved;
+    return (Point){slot.destX, slot.destY};
+}
 
 void Attack_CancelInput(void)
 {
@@ -66,6 +90,9 @@ void Attack_CancelInput(void)
 void Attack_Touch(TeamGeneralInfo *team, Sprite *p)
 {
     if (team != attack.team) Attack_Reset();
+    if (lastSide && lastSide != team) attack.transition = 38;
+    lastSide = team;
+    looseTicks = 0;
     attack.team = team;
     attack.carrier = p;
     attack.passer = NULL;
@@ -184,6 +211,8 @@ static int support(int back, int call)
     Point dest = {0}, ball = attack.ball;
     for (int i = 1; i <= 10; i++) {
         if (!eligible(i) || attack.run[i].role) continue;
+        int order = orderFor(i);
+        if (!call && order != ORDER_AUTO && order != ORDER_SUPPORT) continue;
         int pos = attack.positions[i];
         Point p = here(mate(i)), home = attack.anchor[i];
         double d = gap(p, ball);
@@ -209,6 +238,7 @@ static int support(int back, int call)
             double score = travel + 0.24 * gap(home, to) + 0.45 * fabs(range - (call ? 40 : 64)) -
                            0.7 * fmin(lane, 25);
             if (!drill && (back ? pos == POS_DEFENDER : pos == POS_MIDFIELDER)) score -= 22;
+            if (!call && order == ORDER_SUPPORT) score -= 40;
             if (!back && !call && to.y < ball.y + 15) score += 16;
             if (score < best) {
                 best = score;
@@ -238,11 +268,13 @@ static int depth(int call, int overlap)
         int canLeave = (overlap && role == ATK_RETURN) ||
                        (role == ATK_SHORT && wing(pos) && pressed && i != attack.called);
         if (!eligible(i) || (role && !canLeave)) continue;
+        int order = orderFor(i);
+        if (!call && order != ORDER_AUTO && order != ORDER_RUN) continue;
         Point p = here(mate(i));
         if (overlap && (!fullback(pos) || flank * (p.x - 336) < 75 || p.y > ball.y + 10)) continue;
         if (gap(p, ball) > 207 || (!overlap && p.y < ball.y - (call ? 65 : 15))) continue;
-        if (!drill && !call && !overlap && pos != POS_ATTACKER && !wing(pos)) continue;
-        if (!drill && pos == POS_DEFENDER) continue;
+        if (!drill && !call && !overlap && pos != POS_ATTACKER && !wing(pos) && order != ORDER_RUN) continue;
+        if (!drill && pos == POS_DEFENDER && order != ORDER_RUN) continue;
         for (int k = -1; k <= 1; k++) {
             Point to = {p.x + 36 * k, p.y + (call ? 84 : 62)};
             if (overlap) to = (Point){336 + flank * (211 + 18 * k), ball.y + 55};
@@ -256,6 +288,7 @@ static int depth(int call, int overlap)
             double score = gap(p, ball) + gap(attack.anchor[i], to) * 0.24 + travel * 0.35 -
                            space * 0.45 - lane * 0.55;
             if (wing(pos) && flank * (p.x - 336) > 85) score -= 36;
+            if (!call && order == ORDER_RUN) score -= 40;
             if (score < best) {
                 best = score;
                 pick = i;
@@ -267,7 +300,7 @@ static int depth(int call, int overlap)
         int previous = assigned(ATK_DEPTH);
         if (previous) attack.run[previous] = (Run){0};
         attack.run[pick] = (Run){overlap ? ATK_OVERLAP : ATK_DEPTH, dest, overlap ? 84 : 54};
-        attack.depthRest = 78;
+        attack.depthRest = drill ? 78 : 78 - 21 * (Real_Plan(attack.team)->runs - 2);
     }
     return pick;
 }
@@ -281,6 +314,8 @@ static void occupy(enum AttackRole role, Point to)
     double best = 1e6;
     for (int i = 1; i <= 10; i++) {
         if (!eligible(i) || attack.run[i].role || !room(i, to, 0)) continue;
+        int order = orderFor(i);
+        if (order != ORDER_AUTO && order != (role == ATK_WIDTH ? ORDER_WIDE : ORDER_RUN)) continue;
         int pos = attack.positions[i];
         Point p = here(mate(i));
         if (pos == POS_DEFENDER || (fullback(pos) && role != ATK_WIDTH)) continue;
@@ -288,7 +323,7 @@ static void occupy(enum AttackRole role, Point to)
         double score = gap(p, to) + 0.35 * gap(attack.anchor[i], to);
         if (score > 230) continue;
         int suited = role == ATK_WIDTH ? wing(pos) : role == ATK_EDGE ? pos == POS_MIDFIELDER : pos == POS_ATTACKER;
-        if (suited) score -= 40;
+        if (suited || order != ORDER_AUTO) score -= 40;
         if (score < best) {
             pick = i;
             best = score;
@@ -311,6 +346,7 @@ void Attack_Pass(TeamGeneralInfo *team, Sprite *passer)
     int previous = assigned(ATK_FOLLOW);
     if (previous) attack.run[previous] = (Run){0};
     if (receiver) attack.run[receiver->playerOrdinal - 1] = (Run){0};
+    if (!combo && (orderFor(index) == ORDER_HOLD || orderFor(index) == ORDER_MARK)) return;
     Point from = receiver ? here(receiver) : p;
     if (!receiver) {
         /* On a manual pass use the ball's outgoing line as a reference
@@ -339,6 +375,7 @@ void Attack_Pass(TeamGeneralInfo *team, Sprite *passer)
 
 void Attack_Prepare(TeamGeneralInfo *team, Sprite *owner, int charging)
 {
+    if (team == lastSide && (!team->ballInPlay || (!owner && ++looseTicks > 50))) lastSide = NULL;
     if (attack.team != team) return;
     if (_inSubstitutesMenu || team->resetControls) {
         Attack_CancelInput();
@@ -351,6 +388,7 @@ void Attack_Prepare(TeamGeneralInfo *team, Sprite *owner, int charging)
         return;
     }
     if (attack.messageTicks && !--attack.messageTicks) attack.called = 0;
+    if (attack.transition) attack.transition--;
     if (!owner) return; /* Preserve runs while the pass is travelling. */
     attack.ball = here(&_ballSprite);
     Point b = attack.ball;
@@ -378,10 +416,10 @@ void Attack_Prepare(TeamGeneralInfo *team, Sprite *owner, int charging)
     /* Recheck the screen every 0.24 s. A new command, a new carrier
      * or an expiring run always gets the very next team decision. */
     attack.review = 5;
+    RealPlan *plan = Real_Plan(team);
     for (int i = 1; i <= 10; i++) {
-        Sprite temp = {.playerOrdinal = i + 1};
-        SetPlayerWithNoBallDestination(&temp, team, b.x, _ballSprite.y.s.i);
-        attack.anchor[i] = (Point){temp.destX, pitchY(temp.destY)};
+        Point home = formation(team, i + 1, drill ? 0 : plan->attackShape);
+        attack.anchor[i] = (Point){home.x, pitchY(home.y)};
         attack.positions[i] = GetPlayerPointerFromShirtNumber(mate(i), team)->position;
         Run *r = &attack.run[i];
         if (r->role == ATK_SHORT || r->role == ATK_RETURN) {
@@ -416,7 +454,7 @@ void Attack_Prepare(TeamGeneralInfo *team, Sprite *owner, int charging)
         occupy(ATK_NEAR_POST, (Point){336 + 32 * flank, 726});
         occupy(ATK_FAR_POST, (Point){336 - 38 * flank, 714});
         occupy(ATK_EDGE, (Point){336 + 10 * flank, 664});
-    } else if (!assigned(ATK_FOLLOW) && !assigned(ATK_OVERLAP)) {
+    } else if ((drill || plan->runs) && !assigned(ATK_FOLLOW) && !assigned(ATK_OVERLAP)) {
         int carrier = owner->playerOrdinal - 1;
         int cut = attack.widest - wide;
         if (!attack.called && !drill && wide > 72 && wide < 182 &&
@@ -470,5 +508,97 @@ void Attack_Position(TeamGeneralInfo *team, Sprite *p)
         p->destY = pitchY(to.y);
         return;
     }
+}
+
+/* Mark the nearest outlet in this player's zone, staying goal-side.
+ * The designated presser and cover already deal with the carrier. */
+static Point markOutlet(TeamGeneralInfo *team, Point home, int forward)
+{
+    Point to = home;
+    double best = 130;
+    for (int i = 1; i <= 10; i++) {
+        Sprite *q = team->opponentsTeam->spritesTable[i];
+        if (!active(q) || q == Realistic_Owner()) continue;
+        Point at = {q->x.s.i, q->y.s.i};
+        double d = gap(at, home);
+        if (d >= best) continue;
+        best = d;
+        to = (Point){at.x + clamp((336 - at.x) / 6, -6, 6), at.y - forward * 12};
+    }
+    return to;
+}
+
+/* Called after the normal formation and marking pass. Keep the original
+ * coordinates at neutral settings, including the separation around runs.
+ * AUTO already has the shape of its own tactic. Explicit identities can
+ * also impose a different block on that same starting formation. */
+void Real_Shape(TeamGeneralInfo *team, Sprite *p, int attacking)
+{
+    if (drill || !active(p) || p->playerOrdinal <= 1 || p->playerOrdinal > 11 ||
+        p == team->controlledPlayer || p == team->passToPlayerPtr) return;
+    if (attacking && Attack_Destination(team, p, NULL, NULL) != ATK_FORMATION) return;
+    RealPlan *plan = Real_Plan(team);
+    int i = p->playerOrdinal - 1, order = plan->order[i];
+    int shape = attacking ? plan->attackShape : plan->defenseShape;
+    int forward = team == &_topTeamData ? 1 : -1;
+    int line = plan->line - 2, width = plan->width - 2, compact = plan->compact - 2;
+    int pressure = plan->pressure - 2, runs = plan->runs - 2, freedom = plan->freedom - 2;
+    int transition = plan->transition - 2;
+    switch (plan->style) {
+    case STYLE_POSSESSION: line++; compact++; break;
+    case STYLE_COUNTER:    line--; runs++; transition--; break;
+    case STYLE_DIRECT:     runs++; compact--; break;
+    case STYLE_PRESS:      line++; pressure++; transition += 2; break;
+    case STYLE_LOW:        line -= 2; compact++; pressure--; transition--; break;
+    case STYLE_WIDE:       width += 2; break;
+    }
+    Point ball = {_ballSprite.x.s.i, _ballSprite.y.s.i};
+    Point to = {p->destX, p->destY};
+    /* Preserve a local adjustment made by the lane marker when translating
+     * an anchor into another formation. HOLD uses the exact slot. */
+    if (shape || order == ORDER_HOLD || (!attacking && freedom)) {
+        Point base = formation(team, i + 1, 0);
+        Point home = shape ? formation(team, i + 1, shape) : base;
+        int weight = order == ORDER_HOLD ? 0 : attacking ? 2 : 2 + freedom;
+        to.x = home.x + (to.x - base.x) * weight / 2;
+        to.y = home.y + (to.y - base.y) * weight / 2;
+    }
+    int pos = GetPlayerPointerFromShirtNumber(p, team)->position;
+    int back = pos == POS_DEFENDER || fullback(pos);
+    int centre = 449 + (ball.y - 449) * 2 / 3 - forward * (attacking ? 24 : 62);
+    to.x += (to.x - 336) * width / 10 + (ball.x - to.x) * compact / 24;
+    to.y += (centre - to.y) * compact / 12 + forward * line * (back ? 15 : 10);
+    int side = to.x < 336 ? -1 : 1;
+    if (attacking) {
+        if (order == ORDER_RUN) {
+            to.y += forward * (62 + 9 * runs);
+        } else if (order == ORDER_WIDE) {
+            to.x = 336 + side * 218;
+        } else if (order == ORDER_SUPPORT) {
+            /* A fallback if the triangle already has both its players. */
+            int sign = to.x < ball.x ? -1 : 1;
+            if (ball.x + sign * 55 < 90 || ball.x + sign * 55 > 580) sign = -sign;
+            to.x += clamp(ball.x + sign * 55 - to.x, -95, 95);
+            to.y += clamp(ball.y - forward * 36 - to.y, -95, 95);
+        } else if (order == ORDER_AUTO && !back) {
+            to.y += forward * runs * (pos == POS_ATTACKER ? 16 : 10);
+            to.x += clamp(ball.x - to.x, -96, 96) * freedom / 9;
+        }
+    } else if (order == ORDER_MARK) {
+        to = markOutlet(team, to, forward);
+    } else if (order != ORDER_HOLD) {
+        /* Only the players near the turnover squeeze the passing lanes.
+         * The rest recover into the block, with the effect fading over
+         * the next 1.5 seconds, including a pass by the new owners. */
+        int lost = attack.team == team->opponentsTeam ? attack.transition : 0;
+        int close = gap((Point){p->x.s.i, p->y.s.i}, ball) < 135;
+        int step = close ? pressure * 6 + transition * lost / 3 : 0;
+        to.x += clamp(ball.x - to.x, -100, 100) * step / 100;
+        to.y += clamp(ball.y - to.y, -100, 100) * step / 100;
+        if (transition < 0) to.y += forward * transition * lost / 2;
+        if (order == ORDER_WIDE) to.x += side * 26;
+    }
+    p->destX = clamp(to.x, 81, 590);
+    p->destY = clamp(to.y, 129, 769);
 }
 #endif

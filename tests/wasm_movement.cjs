@@ -51,7 +51,7 @@ for (const page of ['training', 'match']) {
         },
         print(line) {
           log.push(line);
-          if (line.startsWith('REALISTIC ')) resolve(line);
+          if (/^REALISTIC (PASS|FAIL) \(\d+ failures\)$/.test(line)) resolve(line);
         },
         printErr(line) { log.push(line); },
         onAbort: reject,

@@ -11,6 +11,7 @@ typedef struct {
     int shoulders, device; /* Local action bits and SDL instance + 1, or zero. */
     int contain, rush;
     int32_t rightX, rightY;
+    int pass, through, cross; /* Separate physical buttons for feints and combinations. */
 } RealisticInput;
 
 enum { REAL_LB = 1, REAL_RB = 2 };
@@ -31,6 +32,8 @@ int Realistic_WasRushing(TeamGeneralInfo *team);
 int Realistic_Rush(TeamGeneralInfo *team, Sprite *keeper);
 int Realistic_Fire(TeamGeneralInfo *team, int16_t *counter);
 int Realistic_Pass(TeamGeneralInfo *team, Sprite *player);
+int Realistic_Shot(TeamGeneralInfo *team, Sprite *player);
+void Realistic_LeadReceiver(TeamGeneralInfo *team);
 int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy);
 void Realistic_GroundMotion(Sprite *ball);
 
@@ -41,6 +44,7 @@ int Realistic_LastTouch(void);
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
 void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int));
 int Realistic_Training(int test);
+int Realistic_Simulate(int seconds);
 void Realistic_Begin(void);
 void Realistic_Stop(void);
 int Realistic_Live(void);

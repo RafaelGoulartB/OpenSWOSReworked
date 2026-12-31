@@ -550,6 +550,7 @@ void UpdateAndApplyTeamControls(void) {
     /* Update controlled player and pass target */
     UpdateControlledPlayer(team);
     UpdatePlayerBeingPassedTo(team);
+    if (Realistic_Live()) Realistic_LeadReceiver(team);
 
     /* Dispatch based on playerNumber */
     if (team->playerNumber == 0) {

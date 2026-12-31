@@ -33,6 +33,7 @@ void Settings_Load(PlatformInitOptions *opts, const char *path);
 void Settings_Save(const PlatformInitOptions *opts, const char *path);
 /* Shared by the match menus and the standalone REALISTIC drill. */
 void Settings_StepPassAssist(PlatformInitOptions *opts, const char *path, int dir);
+void Settings_StepShotAssist(PlatformInitOptions *opts, const char *path, int dir);
 void Settings_StepPassPower(PlatformInitOptions *opts, const char *path, int dir);
 void Settings_TogglePassLine(PlatformInitOptions *opts, const char *path);
 

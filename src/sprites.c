@@ -14,6 +14,7 @@
 #include "swos_types.h"
 #include "realistic.h"
 #include "realistic_attack.h"
+#include "realistic_view.h"
 #include "mod_micro.h"
 #endif
 
@@ -2030,6 +2031,14 @@ void DrawSpriteInCameraView(uint16_t spriteIndex, int16_t x, int16_t y)
     x -= Render_CameraX();
     y -= Render_CameraY();
 
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+    SpriteGraphics scaled;
+    if (RealView_Zoomed()) {
+        RealView_Sprite(&scaled, spr, &x, &y, 0);
+        spr = &scaled;
+    }
+#endif
+
     /* Cull if completely off-screen */
     if (x >= _screen_width)
         return;
@@ -2071,6 +2080,12 @@ void DrawSpriteHotspotInCameraView(uint16_t spriteIndex, int16_t x, int16_t y)
     x -= spr->centerX;
     y -= spr->centerY;
 
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+    if (RealView_Zoomed()) {
+        DrawSpriteInCameraView(spriteIndex, x, y);
+        return;
+    }
+#endif
     /* Fall through to DrawSpriteInCameraView logic (with spr already resolved) */
     x -= Render_CameraX();
     y -= Render_CameraY();
@@ -2159,7 +2174,9 @@ void DrawQueuedSprites(void)
     uint8_t *a2 = (uint8_t *)_renderStackPtr;
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
     extern Sprite _ballSprite;
+    extern Sprite _team1CurPlayerNumSprite, _team2CurPlayerNumSprite, _playerMarkSprite;
     int ballDrawn = 0, bx = 0, by = 0;
+    int overlayPending = realView.scale != 0;
 #endif
 #ifdef SWOS_SDL_BUILD
     { extern void ModHooks_SpritesBegin(void); ModHooks_SpritesBegin(); }   /* (a mod's: mod_hooks.h) */
@@ -2219,7 +2236,7 @@ void DrawQueuedSprites(void)
              * follows its man, Render_LookAt, and playback shows the match without it) */
             const int16_t tx = (int16_t)(d1 + Render_CameraX() - (Render_GameCameraX16() >> 16));
             const int16_t ty = (int16_t)(d2 + Render_CameraY() - (Render_GameCameraY16() >> 16));
-            if ((tx == d1 && ty == d2) ||
+            if ((!RealView_Zoomed() && tx == d1 && ty == d2) ||
                 (tx < _screen_width && ty < _screen_height && tx > -a0->pixWidth && ty > -a0->nlines))
                 ReplayTrace_LiveSprite(a0->ordinal, tx, ty);
         }
@@ -2240,6 +2257,18 @@ void DrawQueuedSprites(void)
 #endif
 
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+        /* Keep the replay and look-up coordinates in world units. Only
+         * the world blit is reduced, and the scoreboard always draws last. */
+        SpriteGraphics scaled;
+        if (a4->z.s.i >= HUD_LAYER_Z_MIN) {
+            if (overlayPending) RealView_Overlay();
+            overlayPending = 0;
+        } else if (RealView_Zoomed()) {
+            int number = a4 == &_team1CurPlayerNumSprite || a4 == &_team2CurPlayerNumSprite ||
+                         a4 == &_playerMarkSprite;
+            RealView_Sprite(&scaled, a0, &d1, &d2, number);
+            a0 = &scaled;
+        }
         if (a4 == &_ballSprite && Realistic_Live()) {
             ballDrawn = 1;
             bx = d1 + _menu_draw_x_offset + a0->pixWidth / 2;
@@ -2299,6 +2328,7 @@ void DrawQueuedSprites(void)
 #endif
     }
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+    if (overlayPending) RealView_Overlay();
     /* Use the actual ball centre, but keep the guide above the carrier. */
     if (ballDrawn) {
         Realistic_DrawPassLine(bx, by, passLinePixel);
@@ -2307,8 +2337,10 @@ void DrawQueuedSprites(void)
         if (cue) {
             int x = bx, y = by - 35;
             if (called) {
-                x += called->x.s.i - _ballSprite.x.s.i;
-                y += called->y.s.i - _ballSprite.y.s.i;
+                int dx = called->x.s.i - _ballSprite.x.s.i;
+                int dy = called->y.s.i - _ballSprite.y.s.i;
+                x += RealView_Zoomed() ? RealView_Scale(dx) : dx;
+                y += RealView_Zoomed() ? RealView_Scale(dy) : dy;
             }
             int width = Micro_Width(cue);
             x -= width / 2;
@@ -2594,8 +2626,25 @@ int Sprite_WalkedOff(const Sprite *s, const SpriteGraphics *g)
     return dx >= -WALK_OFF_REACH && dx <= WALK_OFF_REACH && dy >= -WALK_OFF_REACH && dy <= WALK_OFF_REACH;
 }
 
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+static int inRealView(const Sprite *s, const SpriteGraphics *g)
+{
+    int x = RealView_X(s->x.s.i) - RealView_Scale(g->centerX);
+    int y = RealView_Y(s->y.s.i - s->z.s.i) - RealView_Scale(g->centerY);
+    return x < _screen_width && y < _screen_height && x > -g->pixWidth && y > -g->nlines;
+}
+#endif
+
 int Sprite_AnimVisible(const Sprite *s)
 {
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+    /* An offline player just inside the extra margin should keep running.
+     * Leave onScreen and the shared simulation draw list as they were. */
+    if ((RealView_Zoomed() || realView.leadX16 || realView.leadY16) && s->imageIndex >= 0) {
+        const SpriteGraphics *g = ((SpriteGraphics **)_spriteGraphicsPtr)[s->imageIndex];
+        if (g && inRealView(s, g)) return 1;
+    }
+#endif
     int16_t i;
     for (i = 0; i < g_spriteAnimVisibleCount; i++)
         if (g_spriteAnimVisible[i] == s)
@@ -2702,6 +2751,10 @@ void BuildSpriteBandAndGeneralRenderStacks(void)
                              d1sim <= negW || d2sim <= negH);
             int inRenderView = !(d1 >= _screen_width || d2 >= _screen_height ||
                                  d1 <= negW || d2 <= negH);
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+            if (RealView_Zoomed() && a1->z.s.i < HUD_LAYER_Z_MIN)
+                inRenderView = inRealView(a1, a0);
+#endif
 #ifdef SWOS_SDL_BUILD
             if (!inRenderView && a1->z.s.i < HUD_LAYER_Z_MIN) {     /* (a mod has it look elsewhere: still recorded) */
                 const int32_t gx = d1 + Render_CameraX() - (Render_GameCameraX16() >> 16);

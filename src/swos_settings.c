@@ -35,7 +35,7 @@
 
 #include "tweaks.h"   /* [tweaks] */
 #include "swos_settings.h"
-#include "realistic.h"
+#include "realistic_options.h"
 #include "project_identity.h"
 #include "swos_io.h"   /* swos_save_commit — Switch save durability */
 #include "ini.h"
@@ -66,6 +66,55 @@ static int parse_bool(const char *v, int *out)
     }
     if (eqi(v, "off") || eqi(v, "false") || eqi(v, "no") || eqi(v, "0")) {
         *out = 0; return 1;
+    }
+    return 0;
+}
+
+/* Keep local match preferences out of the original game's saved options.
+ * Each outfield slot has its own key so editing one leaves the others alone. */
+static const struct {
+    const char *section;
+    int team;   /* -1 for the match, otherwise the plan index */
+    const RealField *fields;
+    int count;
+    const char *comment;
+} k_realGroups[] = {
+    { "realistic", -1, realMatchFields, REAL_MATCH_FIELDS,
+      "; Offline REALISTIC only. Shot assist in degrees, 0 (manual) to 12, default 6.\n"
+      "; Zoom 0 classic, 1 wide, 2 wider. Lead looks ahead of the ball." },
+    { "realistic_team1", 0, realPlanFields, REAL_PLAN_FIELDS,
+      "; Style 0 auto, 1 possession, 2 counter, 3 direct, 4 press, 5 low block, 6 wings.\n"
+      "; Shapes 0 follow team tactics, 1..12 select a preset. Levels 0..4, neutral 2." },
+    { "realistic_team1", 0, realOrderFields, REAL_ORDER_FIELDS,
+      "; Orders by position. 0 auto, 1 hold, 2 support, 3 run, 4 wide, 5 mark." },
+    { "realistic_team2", 1, realPlanFields, REAL_PLAN_FIELDS, "; Same settings as team 1." },
+    { "realistic_team2", 1, realOrderFields, REAL_ORDER_FIELDS, NULL }
+};
+
+static void *real_group(RealOptions *options, int team)
+{
+    if (team < 0) return options;
+    return &options->plan[team];
+}
+
+static int handler_realistic(const char *section, const char *name, const char *value)
+{
+    for (size_t i = 0; i < sizeof k_realGroups / sizeof k_realGroups[0]; i++) {
+        if (!eqi(section, k_realGroups[i].section)) continue;
+        for (int j = 0; j < k_realGroups[i].count; j++) {
+            const RealField *field = &k_realGroups[i].fields[j];
+            if (!eqi(name, field->key)) continue;
+            int *dest = Real_Field(real_group(&realOptions, k_realGroups[i].team), field);
+            if (field->type == REAL_BOOL) {
+                parse_bool(value, dest);
+            } else {
+                char *end;
+                long n = strtol(value, &end, 10);
+                if (end != value && !*end && n >= 0 && n <= realFieldMax[field->type])
+                    *dest = (int)n;
+            }
+            return 1;
+        }
     }
     return 0;
 }
@@ -169,8 +218,8 @@ static int handler_launcher(PlatformInitOptions *opts, const char *section, cons
 
 static const char *small_num_str(int v)
 {
-    static const char *const k[] = { "0", "1", "2", "3", "4", "5", "6" };
-    return v >= 0 && v <= 6 ? k[v] : "0";
+    static const char *const k[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12" };
+    return v >= 0 && (size_t)v < sizeof k / sizeof k[0] ? k[v] : "0";
 }
 
 
@@ -204,6 +253,8 @@ static int handler(void *user, const char *section,
     if (handler_launcher(opts, section, name, value))     /* (launcher options, agent A) */
         return 1;
     if (handler_launcher_b(opts, section, name, value))
+        return 1;
+    if (handler_realistic(section, name, value))
         return 1;
 
     if (eqi(section, "video")) {
@@ -540,6 +591,7 @@ static int handler(void *user, const char *section,
  * not put back by the game's next save. (2026-11-08: the Retro TV mod's [mods] line, put back by
  * leaving OPTIONS -- the game wrote the list it had started with.) */
 static PlatformInitOptions s_baseline;
+static RealOptions         s_realBaseline;
 static int                 s_haveBaseline;
 static char                s_baselinePath[1024];   /* (it is that file's: a save to another writes all) */
 /* What the file holds after this game's last save, key by key (SETTINGS_MAX entries in
@@ -547,12 +599,14 @@ static char                s_baselinePath[1024];   /* (it is that file's: a save
  * instead, a setting changed and changed back (AUTO -> 32:9 -> AUTO, AMIGA -> .. MOON -> AMIGA)
  * counted as untouched and the file kept the last value saved in between (2026-11-25). */
 #define SETTINGS_VALUE_MAX MODS_LIST_MAX   /* (a value as long as [mods] enabled may be) */
-static char                s_savedVal[192][SETTINGS_VALUE_MAX];   /* (SETTINGS_MAX, below) */
+#define SETTINGS_MAX 224
+static char                s_savedVal[SETTINGS_MAX][SETTINGS_VALUE_MAX];
 static int                 s_haveSaved;
 
 void Settings_Load(PlatformInitOptions *opts, const char *path)
 {
     if (!opts || !path) return;
+    realOptions = realDefaults;
     /* ini_parse returns 0 on success, line# on parse error, -1 if the
      * file can't be opened. Missing file is fine — we'll create it on
      * Settings_Save. Parse errors don't abort load; the keys before
@@ -563,6 +617,7 @@ void Settings_Load(PlatformInitOptions *opts, const char *path)
                 path, rc);
     }
     s_baseline = *opts;
+    s_realBaseline = realOptions;
     s_haveBaseline = 1;
     s_haveSaved = 0;
     snprintf(s_baselinePath, sizeof s_baselinePath, "%s", path);
@@ -608,8 +663,6 @@ static const char *crt_mask_str(int m)
  * next setting saved -- OPTIONS -> GAMEPLAY first of all -- crashed the macOS build,
  * which checks its stack, and corrupted it quietly everywhere else (2026-10-05). Every
  * append is bounded now (SETTING), and a full table says so. */
-#define SETTINGS_MAX 192
-_Static_assert(sizeof s_savedVal / sizeof s_savedVal[0] == SETTINGS_MAX, "s_savedVal holds every key");
 #define SETTING(n)  if ((n) < SETTINGS_MAX) items[(n)++]
 
 /* Inline comment appended to a section-header line in a freshly-created file. */
@@ -626,7 +679,7 @@ typedef char SettingsNumbers[11][24];
 
 /* live: the window's scale and fullscreen as they are now (what a save writes); 0: opts' own (the
  * file's, for Settings_Save's baseline). */
-static int settings_build(const PlatformInitOptions *opts, IniEntry *items, SettingsNumbers vbuf, int live)
+static int settings_build(const PlatformInitOptions *opts, RealOptions *real, IniEntry *items, SettingsNumbers vbuf, int live)
 {
     int scale_now = live ? Platform_GetWindowScale() : opts->win_scale;
     PlatformFullscreenMode fs_now = live ? Platform_GetFullscreenMode() : opts->fullscreen;
@@ -812,6 +865,15 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, Sett
     SETTING(n) = (IniEntry){ "gameplay", "pass_line",
         "; Show the white aiming line while charging a REALISTIC pass. Default true.",
         opts->pass_line ? "true" : "false" };
+    for (size_t i = 0; i < sizeof k_realGroups / sizeof k_realGroups[0]; i++) {
+        void *base = real_group(real, k_realGroups[i].team);
+        for (int j = 0; j < k_realGroups[i].count; j++) {
+            const RealField *field = &k_realGroups[i].fields[j];
+            int v = *Real_Field(base, field);
+            SETTING(n) = (IniEntry){ k_realGroups[i].section, field->key, j ? NULL : k_realGroups[i].comment,
+                field->type == REAL_BOOL ? (v ? "true" : "false") : small_num_str(v) };
+        }
+    }
     SETTING(n) = (IniEntry){ "replays", "auto_save",
         "; auto_save: true | false — every match is recorded to LATEST.SRP in the save\n"
         "; folder and can be watched from HIGHLIGHTS -> MATCH REPLAYS. true also keeps a dated\n"
@@ -1169,7 +1231,7 @@ static void settings_write_full(const PlatformInitOptions *opts, const char *pat
 {
     IniEntry items[SETTINGS_MAX];
     SettingsNumbers vbuf;
-    int n = settings_build(opts, items, vbuf, live);
+    int n = settings_build(opts, &realOptions, items, vbuf, live);
 
     FILE *f = fopen(path, "w");
     if (!f) {
@@ -1296,7 +1358,7 @@ static void settings_save(const PlatformInitOptions *opts, const char *path, int
 
     IniEntry items[SETTINGS_MAX];
     SettingsNumbers vbuf;
-    int n = settings_build(opts, items, vbuf, live);
+    int n = settings_build(opts, &realOptions, items, vbuf, live);
     /* Each value copied out before the baseline's table is built below: some entries' values are
      * settings_build's static buffers (the volumes, menu_opacity, the chat's), and
      * the second build wrote the baseline's into them -- the change then read as none and was
@@ -1317,7 +1379,7 @@ static void settings_save(const PlatformInitOptions *opts, const char *path, int
     } else if (s_haveBaseline && strcmp(s_baselinePath, path) == 0) {
         IniEntry was[SETTINGS_MAX];
         SettingsNumbers wbuf;
-        const int nw = settings_build(&s_baseline, was, wbuf, 0);
+        const int nw = settings_build(&s_baseline, &s_realBaseline, was, wbuf, 0);
         for (int k = 0; k < n && k < nw; k++)
             keep[k] = eqi(was[k].section, items[k].section) && eqi(was[k].key, items[k].key) &&
                       strcmp(was[k].value, items[k].value) == 0;
@@ -1489,6 +1551,14 @@ void Settings_StepPassAssist(PlatformInitOptions *opts, const char *path, int di
     while (i < 3 && values[i] != opts->pass_assist) i++;
     opts->pass_assist = values[(i + dir + 4) % 4];
     /* The standalone drill owns a different window. Keep the game's scale and fullscreen. */
+    settings_save(opts, path, 0);
+}
+
+void Settings_StepShotAssist(PlatformInitOptions *opts, const char *path, int dir)
+{
+    int degrees = realOptions.shotAssist + dir;
+    if (degrees < 0 || degrees > realFieldMax[REAL_DEGREES]) return;
+    realOptions.shotAssist = degrees;
     settings_save(opts, path, 0);
 }
 
@@ -1683,6 +1753,18 @@ int Settings_LauncherSelfTest(void)
         { "gameplay", "pass_assist",      { "0", "6", "8", "10" } },
         { "gameplay", "pass_power",       { "80", "100", "110", "140" } },
         { "gameplay", "pass_line",        { "true", "false" } },
+        { "realistic", "shot_assist",    { "0", "6", "12" } },
+        { "realistic", "offside",        { "true", "false" } },
+        { "realistic", "zoom",           { "0", "1", "2" } },
+        { "realistic", "lead",           { "true", "false" } },
+        { "realistic", "radar",          { "true", "false" } },
+        { "realistic", "indicators",     { "true", "false" } },
+        { "realistic_team1", "style",         { "0", "6" } },
+        { "realistic_team1", "attack_shape",  { "0", "1", "12" } },
+        { "realistic_team1", "order2",        { "0", "5" } },
+        { "realistic_team2", "defense_shape", { "0", "1", "12" } },
+        { "realistic_team2", "transition",    { "0", "2", "4" } },
+        { "realistic_team2", "order11",       { "0", "5" } },
         { "graphics", "style",            { "amiga", "dos", "2020" } },
 #if SWOS_TWEAK_STRONGER_GK
         { "tweaks",   "stronger_goalkeeper_ai", { "true", "false" } },

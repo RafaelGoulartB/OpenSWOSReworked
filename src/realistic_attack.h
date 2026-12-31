@@ -11,6 +11,7 @@ enum AttackRole {
 
 void Attack_Reset(void);
 void Attack_Drill(int on);
+int Attack_InDrill(void);
 void Attack_Touch(TeamGeneralInfo *team, Sprite *player);
 void Attack_Input(int held, int pressed, int passing, int shot);
 void Attack_CancelInput(void);

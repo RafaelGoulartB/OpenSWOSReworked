@@ -447,7 +447,7 @@ static int sample_fire(int level, int withPad, uint8_t *evidence)
  * (e.g. season-end menu chains, future auto-advance pauses) can bail
  * early. Independent of fire so it doesn't interfere with menu select. */
 static int s_kbd_skip;
-static int s_shotKey[2], s_shoulderKey[2];
+static int s_shotKey[2], s_shoulderKey[2], s_throughKey[2], s_crossKey[2];
 volatile uint16_t _pauseSkipRequested;
 /* Set during the season-end / catch-up transition (_Career_AdvanceToNextSeason_
  * UpdateCompetitions). While set there is no live interactive match on screen —
@@ -1676,7 +1676,7 @@ static void esc_press_in_match(void (*leave)(void))
 /* Only FIRE and BENCH are configurable. Keep their explicit assignments
  * exclusive, including on the raw path (where B defaults to bench at
  * stoppages). The opposite face button is shot/slide after an A/B swap. */
-enum { PAD_PASS = 1, PAD_SHOT = 2, PAD_LB = 4, PAD_RB = 8, PAD_RUSH = 16 };
+enum { PAD_PASS = 1, PAD_SHOT = 2, PAD_LB = 4, PAD_RB = 8, PAD_THROUGH = 16, PAD_CROSS = 32 };
 
 static int pad_action(int d, int button)
 {
@@ -1687,7 +1687,8 @@ static int pad_action(int d, int button)
     if (button == (fire == 1 ? 0 : 1)) return PAD_SHOT;
     if (button == (s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER : 4)) return PAD_LB;
     if (button == (s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_RIGHTSHOULDER : 5)) return PAD_RB;
-    if (button == SDL_CONTROLLER_BUTTON_Y) return PAD_RUSH;
+    if (button == SDL_CONTROLLER_BUTTON_Y) return PAD_THROUGH;
+    if (button == SDL_CONTROLLER_BUTTON_X) return PAD_CROSS;
     return 0;
 }
 
@@ -1701,7 +1702,7 @@ static int pad_player(int d)
 static void pad_press(int d, int button)
 {
     if (d >= 0 && Realistic_Live())
-        s_padPress[d] |= pad_action(d, button) & (PAD_SHOT | PAD_LB | PAD_RB | (s_latch_on ? PAD_PASS : 0));
+        s_padPress[d] |= pad_action(d, button) & (PAD_SHOT | PAD_THROUGH | PAD_CROSS | PAD_LB | PAD_RB | (s_latch_on ? PAD_PASS : 0));
 }
 
 /* The drill has its own pause/reset keys but shares the action mapping. */
@@ -1712,11 +1713,15 @@ int InputSDL_DrillButton(SDL_JoystickID id, int button)
     int action = pad_action(d, button);
     if (action == PAD_PASS) return SDL_CONTROLLER_BUTTON_A;
     if (action == PAD_SHOT) return SDL_CONTROLLER_BUTTON_B;
+    if (action == PAD_THROUGH) return SDL_CONTROLLER_BUTTON_Y;
+    if (action == PAD_CROSS) return SDL_CONTROLLER_BUTTON_X;
     if (action == PAD_LB) return SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
     if (action == PAD_RB) return SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
     if (button == 0 || button == 1 || button == cfg_button(d, dev_cfg(d), 1)) return -1;
     if (!s_dev_gc[d]) {
+        if (button == 8) return SDL_CONTROLLER_BUTTON_BACK;
         if (button == 9) return SDL_CONTROLLER_BUTTON_START;
+        if (button == 10) return SDL_CONTROLLER_BUTTON_LEFTSTICK;
         if (button >= 12 && button <= 15) return SDL_CONTROLLER_BUTTON_DPAD_UP + button - 12;
         if (button >= 4) return -1;
     }
@@ -1727,14 +1732,16 @@ static void realistic_buttons(int d, RealisticInput *input, int *fire)
 {
     int actions = s_padPress[d];
     int primary = cfg_button(d, dev_cfg(d), 0);
-    int buttons[] = {0, 1, 3, s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER : 4,
+    int buttons[] = {0, 1, 2, 3, s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER : 4,
                      s_dev_gc[d] ? SDL_CONTROLLER_BUTTON_RIGHTSHOULDER : 5, primary};
     for (int i = 0; i < (int)(sizeof buttons / sizeof *buttons); i++)
         if (dev_button(d, buttons[i])) actions |= pad_action(d, buttons[i]);
     input->shot = !!(actions & PAD_SHOT);
     input->device = s_dev_id[d] + 1;
     input->shoulders = (actions & PAD_LB ? REAL_LB : 0) | (actions & PAD_RB ? REAL_RB : 0);
-    input->rush = !!(actions & PAD_RUSH);
+    input->pass = !!(actions & PAD_PASS);
+    input->cross = !!(actions & PAD_CROSS);
+    input->through = input->rush = !!(actions & PAD_THROUGH);
     *fire = !!(actions & (PAD_PASS | PAD_SHOT));
 }
 
@@ -1761,7 +1768,9 @@ void InputSDL_RealisticKeys(RealisticInput *in, int player)
         if (extra_key(SDL_SCANCODE_Z)) in->shoulders |= REAL_LB;
         in->contain |= extra_key(SDL_SCANCODE_C);
         if (extra_key(SDL_SCANCODE_V)) in->shoulders |= REAL_RB;
-        in->rush |= extra_key(SDL_SCANCODE_G);
+        in->through |= extra_key(SDL_SCANCODE_G);
+        in->rush |= in->through;
+        in->cross |= extra_key(SDL_SCANCODE_B);
         if (extra_key(SDL_SCANCODE_LSHIFT) || extra_key(SDL_SCANCODE_RSHIFT)) in->trigger = 1;
         int x = extra_key(SDL_SCANCODE_L) - extra_key(SDL_SCANCODE_J);
         int y = extra_key(SDL_SCANCODE_K) - extra_key(SDL_SCANCODE_I);
@@ -1774,7 +1783,9 @@ void InputSDL_RealisticKeys(RealisticInput *in, int player)
         if (extra_key(SDL_SCANCODE_T)) in->shoulders |= REAL_LB;
         in->contain |= extra_key(SDL_SCANCODE_Q);
         if (extra_key(SDL_SCANCODE_Y)) in->shoulders |= REAL_RB;
-        in->rush |= extra_key(SDL_SCANCODE_U);
+        in->through |= extra_key(SDL_SCANCODE_U);
+        in->rush |= in->through;
+        in->cross |= extra_key(SDL_SCANCODE_N);
     }
 }
 
@@ -1833,6 +1844,10 @@ void InputSDL_HandleEvent(const SDL_Event *e)
             if (e->key.keysym.sym == SDLK_v) s_shoulderKey[0] |= REAL_RB;
             if (s_p2kbd_on && e->key.keysym.sym == SDLK_t) s_shoulderKey[1] |= REAL_LB;
             if (s_p2kbd_on && e->key.keysym.sym == SDLK_y) s_shoulderKey[1] |= REAL_RB;
+            if (e->key.keysym.sym == SDLK_g) s_throughKey[0] = 1;
+            if (e->key.keysym.sym == SDLK_b) s_crossKey[0] = 1;
+            if (s_p2kbd_on && e->key.keysym.sym == SDLK_u) s_throughKey[1] = 1;
+            if (s_p2kbd_on && e->key.keysym.sym == SDLK_n) s_crossKey[1] = 1;
             if (e->key.keysym.sym == SDLK_x) s_shotKey[0] = 1;
             if (s_p2kbd_on && e->key.keysym.sym == SDLK_e) s_shotKey[1] = 1;
         }
@@ -2021,9 +2036,9 @@ void InputSDL_HandleEvent(const SDL_Event *e)
         const int bFire = bd >= 0 ? cfg_button(bd, dev_cfg(bd), 0) : -1;
         const int bBench = bd >= 0 ? cfg_button(bd, dev_cfg(bd), 1) : -1;
         pad_press(bd, e->cbutton.button);
-        /* A defensive Y belongs to this player's keeper. R on the keyboard
-         * and Y outside defense still reach instant replay. */
-        if (e->cbutton.button == SDL_CONTROLLER_BUTTON_Y && Realistic_Defending(pad_player(bd)))
+        /* X and Y are field actions in live play. R and H retain replay. */
+        if (Realistic_Live() && (e->cbutton.button == SDL_CONTROLLER_BUTTON_Y ||
+                                e->cbutton.button == SDL_CONTROLLER_BUTTON_X))
             break;
         if (!Realistic_Live() && (bFire >= 0 ? e->cbutton.button == bFire
                         : e->cbutton.button == SDL_CONTROLLER_BUTTON_A || e->cbutton.button == SDL_CONTROLLER_BUTTON_B) &&
@@ -2335,17 +2350,18 @@ int InputSDL_AnyPadControls(RealisticInput *input)
             if (s_drillHeld == d) s_drillHeld = -1;
             continue; /* The browser can disconnect before SDL gets the event. */
         }
-        /* Y toggles marking here. Neither team has a goalkeeper. */
+        /* Y plays a through pass. The drill has no goalkeeper to rush. */
         sample.rush = 0;
-        int extra = sample.contain || sample.shoulders ||
+        int extra = sample.contain || sample.shoulders || sample.through || sample.cross ||
                     hypot(sample.rightX, sample.rightY) > 10000;
         int rank = fire ? 4 : extra ? 3 : (up || down || left || right) ? 2 : sample.trigger ? 1 : 0;
         if (rank <= priority) continue;
         priority = rank;
         state = control_bits(up, down, left, right, fire);
         *input = sample;
-        if (fire || sample.shoulders || s_drillHeld == d) {
-            s_drillHeld = fire || sample.shoulders ? d : -1;
+        int action = fire || sample.shoulders || sample.through || sample.cross;
+        if (action || s_drillHeld == d) {
+            s_drillHeld = action ? d : -1;
             break;
         }
     }
@@ -2453,6 +2469,8 @@ void InputSDL_ClearKeyState(void)
     Realistic_CancelInput(1);
     Realistic_CancelInput(2);
     memset(s_shotKey, 0, sizeof s_shotKey);
+    memset(s_crossKey, 0, sizeof s_crossKey);
+    memset(s_throughKey, 0, sizeof s_throughKey);
     memset(s_shoulderKey, 0, sizeof s_shoulderKey);
     memset(s_padPress, 0, sizeof s_padPress);
     s_fire_event = s_fire_event_pad = 0;    /* a press from before is not one in what comes next */
@@ -2504,7 +2522,7 @@ static int pad_secondary(int slot, int player)
         const int b = cfg_button(d, dev_cfg(d), 1);     /* CONTROLLER SETUP's BENCH */
         if (b >= 0)
             return dev_button(d, b);
-        if (s_dev_gc[d])
+        if (s_dev_gc[d] && !Realistic_Live())
             return SDL_GameControllerGetButton(s_dev_gc[d], SDL_CONTROLLER_BUTTON_X) ? 1 : 0;
     }
     return 0;
@@ -2927,8 +2945,12 @@ void InputSDL_PostFrame(void)
         for (int i = 0; i < 2; i++) {
             InputSDL_RealisticKeys(&aim[i], i + 1);
             aim[i].shot |= s_shotKey[i];
+            aim[i].through |= s_throughKey[i];
+            aim[i].cross |= s_crossKey[i];
             aim[i].shoulders |= s_shoulderKey[i];
         }
+        aim[0].pass |= s_kbd_fire || (p1_fire && !aim[0].shot);
+        aim[1].pass |= (s_p2kbd_on && s_p2down[BIND_FIRE]) || (p2_fire && !aim[1].shot);
         p1_fire |= aim[0].shot;
         p2_fire |= aim[1].shot;
         if (_paused || _showingUserStats || _normalReplayRunning || _playHighlightFlag ||
@@ -2941,6 +2963,8 @@ void InputSDL_PostFrame(void)
         }
     }
     memset(s_shotKey, 0, sizeof s_shotKey);
+    memset(s_crossKey, 0, sizeof s_crossKey);
+    memset(s_throughKey, 0, sizeof s_throughKey);
     memset(s_shoulderKey, 0, sizeof s_shoulderKey);
     memset(s_padPress, 0, sizeof s_padPress);
     _pauseSkipRequested = (uint16_t)(skip ? 1 : 0);

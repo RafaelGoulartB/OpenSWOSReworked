@@ -358,6 +358,10 @@ PlayerKickingBall(Sprite *player, TeamGeneralInfo *team)
     /* Store direction for later shot-on-goal check */
     team->controlledPlDirection = dir;
 
+    if (Realistic_Live() && Realistic_Shot(team, player)) {
+        ResetBothTeamSpinTimers();
+        goto play_kick_sample;
+    }
     dt   = GetBallDestCoordinatesTable();
     ball = &_ballSprite;
     idx  = dir * 2; /* lsl.w #2,d0 -> 4 bytes = 2 words per direction */

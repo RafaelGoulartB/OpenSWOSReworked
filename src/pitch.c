@@ -17,6 +17,7 @@
 #include "mod_api.h"        /* ModPitchTileFn */
 #include "mod_hooks.h"      /* the pitch's picture from a mod (the pitchmaps mod's .tmj) */
 #include "animated_patterns.h"   /* AnimatedPatterns_*OwnCell* */
+#include "realistic_view.h"
 #include <stdio.h>          /* snprintf for the DOS pitch filenames */
 #include <string.h>
 #include <stdlib.h>         /* getenv */
@@ -988,6 +989,17 @@ void DrawChunkyPitch(void)
 
     int tilesAcross = fbW / PITCH_TILE_SIZE + 2;
     int tilesDown   = fbH / PITCH_TILE_SIZE + 2;
+#ifndef SWOS_DET_PROBE
+    const D8 frame = {fb, fbW, fbW, fbH};
+    if (RealView_Zoomed()) {
+        /* Include the tile under the first whole output pixel. At fractional
+         * tile sizes the subpixel scroll can already be in the next one. */
+        startTileX = (realView.x16 >> 16) * VIEW_PITCH_W / realView.scale / PITCH_TILE_SIZE;
+        startTileY = (realView.y16 >> 16) * VIEW_PITCH_W / realView.scale / PITCH_TILE_SIZE;
+        tilesAcross = fbW * VIEW_PITCH_W / realView.scale / PITCH_TILE_SIZE + 2;
+        tilesDown = fbH * VIEW_PITCH_W / realView.scale / PITCH_TILE_SIZE + 2;
+    }
+#endif
     const ModPitchTileFn mapTile = ModHooks_PitchTiles();  /* a mod's picture, NULL none */
 
     for (int ty = 0; ty < tilesDown; ty++) {
@@ -1010,6 +1022,12 @@ void DrawChunkyPitch(void)
                     tile = (uint8_t *)mapTile(ptrIdx, tile);
             }
 
+#ifndef SWOS_DET_PROBE
+            if (RealView_Zoomed()) {
+                RealView_Tile(&frame, gridX * PITCH_TILE_SIZE, gridY * PITCH_TILE_SIZE, tile);
+                continue;
+            }
+#endif
             for (int row = 0; row < PITCH_TILE_SIZE; row++) {
                 int py = screenY + row;
                 if (py < 0 || py >= fbH) continue;

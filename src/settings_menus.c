@@ -1,9 +1,8 @@
 /*
  * settings_menus.c -- SWOS 2020's OPTIONS screens, ported (SDL builds):
  *
- *   SETTINGS (openswos/settingsMenu)   SWOS 2020's OPTIONS buttons: CONTROLS, VIDEO, AUDIO,
- *                                      GAMEPLAY -- opened from OPTIONS' SETTINGS row
- *   a page (openswos/settingsPage)     one of those four screens, as rows of OUR settings
+ *   SETTINGS (openswos/settingsMenu)   opened from OPTIONS' SETTINGS row
+ *   a page (openswos/settingsPage)     one of the settings screens, as rows of OUR settings
  *                                      (SWOS 2020's controlOptions.mnu, videoOptions.mnu,
  *                                      audioOptions.mnu, gameplayOptions in options.mnu):
  *                                      fire or right changes a value, left changes it back
@@ -19,8 +18,8 @@
  * (the window, the volumes, the sounds, the controls), and says "from the next start" where it
  * cannot. The settings themselves are where they always were -- the controls in input_sdl.c,
  * the volumes in audio_sdl.c, the replay viewer in replay_v2.c -- this file only shows and
- * changes them and saves SWOS.ini at once, as every row of OPTIONS does. Nothing here changes
- * a match: online, each game's controls only decide what its own input words say.
+ * changes them and saves SWOS.ini at once, as every row of OPTIONS does. REALISTIC V2
+ * settings apply only to local REALISTIC matches.
  *
  * Menus JSON-only (docs/MENUS.md section 10), flagged dos_redraw so onDraw runs every frame.
  */
@@ -32,7 +31,8 @@
 #include "menu_system.h"
 #include "platform_sdl.h"
 #include "swos_settings.h"
-#include "realistic.h"
+#include "realistic_options.h"
+#include "tactics_data.h"
 #include "dos_mode.h"
 #include "dos_sound.h"
 #include "dos_music.h"
@@ -161,23 +161,28 @@ void MenuLook_SetCursor(int steady)
 
 /* ===================================================================== a page of rows */
 
+typedef struct Page Page;
 typedef struct {
     const char *label;
     void (*show)(char *out, int32_t cap);
     void (*change)(int32_t dir);            /* +1: fire or right, -1: left */
     uint16_t    labelColor;                 /* its label's background, kLabel* (0: the page's grey) */
     MenuEntryFn slider;                     /* optional track beside a right-aligned value */
+    const Page *link;                       /* open a subpage in this same menu */
+    const RealField *field;
+    int *value;
 } Row;
 
 /* A label's background (settingsPage.json's labels are grey, 7): CONTROLS tells player 1's rows
  * from player 2's by colour as well as by name. */
 enum { kLabelGrey = 7, kLabelPlayer1 = 10, kLabelPlayer2 = 11 };
 
-typedef struct {
+struct Page {
     const char *title;
     const Row  *rows;
     int32_t     count;
-} Page;
+    const char *hint;
+};
 
 enum { kRows = 12, kValueLen = 32 };
 enum {                                      /* settingsPage.json's entries */
@@ -188,7 +193,10 @@ enum {                                      /* settingsPage.json's entries */
     Page_kNumEntries
 };
 
+static const Page k_realPage;
 static const Page *s_page;
+static const Page *s_parent;
+static int32_t s_returnRow;
 static char s_values[kRows][kValueLen];
 static char s_note[96];
 
@@ -202,23 +210,71 @@ static void later(void)
     note("FROM THE NEXT START");
 }
 
+static void assist_degrees(char *out, int32_t cap, int degrees)
+{
+    if (degrees) snprintf(out, (size_t)cap, "+/- %d DEG", degrees);
+    else snprintf(out, (size_t)cap, "OFF (MANUAL)");
+}
+
+static void row_show(const Row *row, char *out, int32_t cap)
+{
+    static const char *const zoom[] = { "CLASSIC", "WIDE", "WIDER" };
+    static const char *const styles[] = {
+        "AUTO", "POSSESSION", "COUNTER", "DIRECT", "PRESSING", "LOW BLOCK", "WINGS"
+    };
+    static const char *const orders[] = {
+        "AUTO", "HOLD POSITION", "SUPPORT", "MAKE RUNS", "STAY WIDE", "MARK"
+    };
+    static const char *const levels[] = { "0  VERY LOW", "1  LOW", "2  NORMAL", "3  HIGH", "4  VERY HIGH" };
+    if (row->link) {
+        snprintf(out, (size_t)cap, "OPEN");
+        return;
+    }
+    if (!row->field) {
+        row->show(out, cap);
+        return;
+    }
+    int v = *row->value;
+    const char *text = "";
+    switch (row->field->type) {
+    case REAL_BOOL:    text = on_off(v); break;
+    case REAL_ZOOM:    text = zoom[v]; break;
+    case REAL_STYLE:   text = styles[v]; break;
+    case REAL_LEVEL:   text = levels[v]; break;
+    case REAL_ORDER:   text = orders[v]; break;
+    case REAL_DEGREES: assist_degrees(out, cap, v); return;
+    case REAL_SHAPE:
+        /* The EXPERT set and custom data can change the twelve preset names. */
+        if (v) snprintf(out, (size_t)cap, "%d  %.9s", v, (const char *)_teamTacticsTable[v - 1]->name);
+        else snprintf(out, (size_t)cap, "TEAM TACTIC");
+        return;
+    }
+    snprintf(out, (size_t)cap, "%s", text);
+}
+
 static void page_refresh(void)
 {
     int32_t i;
     if (!s_page)
         return;
+    const char *hint = s_note;
     entry_at(Page_header)->fg = (uintptr_t)s_page->title;
     for (i = 0; i < kRows; i++) {
         MenuEntry *label = entry_at(Page_label0 + 2 * i), *value = entry_at(Page_label0 + 2 * i + 1);
         label->isInvisible = value->isInvisible = i >= s_page->count;
         if (i >= s_page->count)
             continue;
-        s_page->rows[i].show(s_values[i], kValueLen);
-        label->fg = (uintptr_t)s_page->rows[i].label;
-        label->bgColor = s_page->rows[i].labelColor ? s_page->rows[i].labelColor : kLabelGrey;
+        const Row *row = &s_page->rows[i];
+        row_show(row, s_values[i], kValueLen);
+        label->fg = (uintptr_t)row->label;
+        label->bgColor = row->labelColor ? row->labelColor : kLabelGrey;
         value->fg = (uintptr_t)s_values[i];
+        if (row->field && row->field->hint && ((Menu *)_currentMenu)->selectedEntry == value)
+            hint = row->field->hint;
     }
-    entry_at(Page_note)->fg = (uintptr_t)s_note;
+    if (s_page == &k_realPage && _gameplayStyleOption != GAMEPLAY_REALISTIC)
+        hint = "SET GAME STYLE TO REALISTIC IN GAMEPLAY";
+    entry_at(Page_note)->fg = (uintptr_t)hint;
 }
 
 static void nav(int32_t ordinal, int32_t up, int32_t down)
@@ -232,15 +288,22 @@ static void nav(int32_t ordinal, int32_t up, int32_t down)
 static void settingsPage_OnInit(void)
 {
     int32_t i, n = s_page ? s_page->count : 0;
+    /* On REALISTIC pages UP from the first value reaches BACK in one press. */
+    int wrap = s_page == &k_realPage || s_parent;
     for (i = 0; i < n; i++) {
         const int32_t value = Page_label0 + 2 * i + 1;
-        nav(value, i ? value - 2 : -1, i + 1 < n ? value + 2 : Page_exit);
+        nav(value, i ? value - 2 : (wrap ? Page_exit : -1), i + 1 < n ? value + 2 : Page_exit);
         MenuEntry *e = entry_at(value);
         e->afterDrawCb = s_page->rows[i].slider;
         if (e->afterDrawCb) e->stringFlags |= 0x4000;
         else e->stringFlags &= ~0x4000;
     }
-    nav(Page_exit, n ? Page_label0 + 2 * n - 1 : -1, -1);
+    nav(Page_exit, n ? Page_label0 + 2 * n - 1 : -1, wrap ? Page_label0 + 1 : -1);
+    if (wrap) {
+        note(s_page->hint);
+        entry_at(Page_exit)->fg = (uintptr_t)"BACK";
+        entry_at(Page_exit)->controlMask = 0x60;  /* FIRE or LEFT */
+    }
     page_refresh();
 }
 
@@ -251,8 +314,23 @@ static void page_row(int32_t i)
     int32_t dir = (_controlMask & 0x40) ? -1 : 1;      /* (0x40 left, 0x80 right, 0x20 fire) */
     if (!s_page || i >= s_page->count)
         return;
-    note("");
-    s_page->rows[i].change(dir);
+    const Row *row = &s_page->rows[i];
+    note(s_page->hint ? s_page->hint : "");
+    if (row->link) {
+        if (dir < 0) return;
+        s_parent = s_page;
+        s_returnRow = i;
+        s_page = row->link;
+        SetCurrentEntry(Page_label0 + 1);
+        settingsPage_OnInit();
+        return;
+    }
+    if (row->field) {
+        *row->value = step(*row->value, dir, realFieldMax[row->field->type] + 1);
+        save();
+    } else {
+        row->change(dir);
+    }
     page_refresh();
 }
 
@@ -268,7 +346,17 @@ static void settingsPage_row8_OnSelect(void)  { page_row(8); }
 static void settingsPage_row9_OnSelect(void)  { page_row(9); }
 static void settingsPage_row10_OnSelect(void) { page_row(10); }
 static void settingsPage_row11_OnSelect(void) { page_row(11); }
-static void settingsPage_exit_OnSelect(void)  { SetExitMenuFlag(); }
+static void settingsPage_exit_OnSelect(void)
+{
+    if (!s_parent) {
+        SetExitMenuFlag();
+        return;
+    }
+    s_page = s_parent;
+    s_parent = NULL;
+    SetCurrentEntry((uint16_t)(Page_label0 + 2 * s_returnRow + 1));
+    settingsPage_OnInit();
+}
 
 /* Draw the note now, over its own background: for the prompts that wait inside a row. */
 static void note_now(const char *text)
@@ -905,9 +993,7 @@ static void style_change(int32_t dir)
 
 static void assist_show(char *o, int32_t c)
 {
-    int degrees = O()->pass_assist;
-    if (degrees) snprintf(o, (size_t)c, "+/- %d DEG", degrees);
-    else snprintf(o, (size_t)c, "OFF (MANUAL)");
+    assist_degrees(o, c, O()->pass_assist);
 }
 static void assist_change(int32_t dir)
 {
@@ -1311,6 +1397,59 @@ static const Row k_rulesRows[] = {
 static const Page k_rulesPage = { "RULES OPTIONS", k_rulesRows, (int32_t)(sizeof k_rulesRows / sizeof k_rulesRows[0]) };
 _Static_assert(sizeof k_rulesRows / sizeof k_rulesRows[0] <= kRows, "a settings page holds kRows rows at most");
 
+/* ===================================================================== REALISTIC V2 */
+
+/* A single level of subpages. The four team links go straight to the
+ * corresponding plan or orders, preserving the row on the way back. */
+static const Row k_passRows[] = {
+    { "PASS ASSIST", assist_show, assist_change },
+    { "PASS POWER",  power_show, power_change, .slider = power_slider },
+    { "PASS LINE",   pass_line_show, pass_line_change }
+};
+static const Page k_passPage = {
+    "REALISTIC V2 - PASSING", k_passRows, sizeof k_passRows / sizeof k_passRows[0],
+    "FIRE OR RIGHT TO INCREASE, LEFT TO DECREASE"
+};
+static Row s_planRows[2][REAL_PLAN_FIELDS], s_orderRows[2][REAL_ORDER_FIELDS];
+static const Page k_planPages[] = {
+    { "TEAM 1 - GAME PLAN", s_planRows[0], REAL_PLAN_FIELDS, "LEFT OR RIGHT TO ADJUST, 2 IS NORMAL" },
+    { "TEAM 2 - GAME PLAN", s_planRows[1], REAL_PLAN_FIELDS, "LEFT OR RIGHT TO ADJUST, 2 IS NORMAL" }
+};
+static const Page k_orderPages[] = {
+    { "TEAM 1 - PLAYER ORDERS", s_orderRows[0], REAL_ORDER_FIELDS, "ORDERS FOLLOW FORMATION POSITIONS" },
+    { "TEAM 2 - PLAYER ORDERS", s_orderRows[1], REAL_ORDER_FIELDS, "ORDERS FOLLOW FORMATION POSITIONS" }
+};
+static Row s_realRows[] = {
+    [REAL_MATCH_FIELDS] = { "PASSING", .link = &k_passPage },
+    { "TEAM 1 GAME PLAN",     .labelColor = kLabelPlayer1, .link = &k_planPages[0] },
+    { "TEAM 1 PLAYER ORDERS", .labelColor = kLabelPlayer1, .link = &k_orderPages[0] },
+    { "TEAM 2 GAME PLAN",     .labelColor = kLabelPlayer2, .link = &k_planPages[1] },
+    { "TEAM 2 PLAYER ORDERS", .labelColor = kLabelPlayer2, .link = &k_orderPages[1] }
+};
+static const Page k_realPage = {
+    "REALISTIC V2 - OFFLINE", s_realRows, sizeof s_realRows / sizeof s_realRows[0],
+    "LEFT OR RIGHT TO ADJUST, FIRE TO SELECT"
+};
+_Static_assert(sizeof s_realRows / sizeof s_realRows[0] <= kRows && (int)REAL_PLAN_FIELDS <= kRows &&
+               (int)REAL_ORDER_FIELDS <= kRows, "REALISTIC V2 must fit settingsPage");
+
+static void real_rows(Row *rows, const RealField *fields, int count, void *base, uint16_t colour)
+{
+    for (int i = 0; i < count; i++)
+        rows[i] = (Row){ .label = fields[i].label, .labelColor = colour,
+                         .field = &fields[i], .value = Real_Field(base, &fields[i]) };
+}
+
+static void real_pages_init(void)
+{
+    real_rows(s_realRows, realMatchFields, REAL_MATCH_FIELDS, &realOptions, kLabelGrey);
+    for (int team = 0; team < 2; team++) {
+        uint16_t colour = team ? kLabelPlayer2 : kLabelPlayer1;
+        real_rows(s_planRows[team], realPlanFields, REAL_PLAN_FIELDS, &realOptions.plan[team], colour);
+        real_rows(s_orderRows[team], realOrderFields, REAL_ORDER_FIELDS, &realOptions.plan[team], colour);
+    }
+}
+
 /* ===================================================================== SETTINGS (the hub) */
 
 static void page_show(const Page *page)
@@ -1321,19 +1460,16 @@ static void page_show(const Page *page)
         return;
     }
     s_page = page;
+    s_parent = NULL;
     note("FIRE OR RIGHT CHANGES A SETTING, LEFT GOES BACK");
     ShowMenu(menu);
 }
 
-enum { Hub_header, Hub_subTitle, Hub_controls, Hub_video, Hub_audio, Hub_gameplay, Hub_note, Hub_exit };
-static char s_hubNote[64];
-
-static void settingsMenu_OnInit(void) { entry_at(Hub_note)->fg = (uintptr_t)s_hubNote; }
-static void settingsMenu_OnDraw(void) { entry_at(Hub_note)->fg = (uintptr_t)s_hubNote; }
 static void settingsMenu_controls_OnSelect(void) { page_show(&k_controlsPage); }
 static void settingsMenu_video_OnSelect(void)    { page_show(&k_videoPage); }
 static void settingsMenu_audio_OnSelect(void)    { page_show(&k_audioPage); }
 static void settingsMenu_gameplay_OnSelect(void) { page_show(&k_gameplayPage); }
+static void settingsMenu_realistic_OnSelect(void) { page_show(&k_realPage); }
 static void settingsMenu_display_OnSelect(void)  { page_show(&k_displayPage); }   /* (launcher options, agent B) */
 static void settingsMenu_rules_OnSelect(void)    { page_show(&k_rulesPage); }     /* (the tweaks on by default) */
 static void settingsMenu_exit_OnSelect(void)     { SetExitMenuFlag(); }
@@ -1601,12 +1737,11 @@ void SettingsMenus_MenuFrame(void)
 #define HANDLER(fn) { #fn, (void *)fn, SYM_FUNC }
 
 static const MenuSymbol k_handlers[] = {
-    HANDLER(settingsMenu_OnInit),
-    HANDLER(settingsMenu_OnDraw),
     HANDLER(settingsMenu_controls_OnSelect),
     HANDLER(settingsMenu_video_OnSelect),
     HANDLER(settingsMenu_audio_OnSelect),
     HANDLER(settingsMenu_gameplay_OnSelect),
+    HANDLER(settingsMenu_realistic_OnSelect),
     HANDLER(settingsMenu_display_OnSelect),
     HANDLER(settingsMenu_rules_OnSelect),
     HANDLER(settingsMenu_exit_OnSelect),
@@ -1652,6 +1787,7 @@ void SettingsMenus_Init(void)
     if (registered)
         return;
     registered = 1;
+    real_pages_init();
     MenuJson_RegisterSymbols(k_handlers, (int)(sizeof k_handlers / sizeof k_handlers[0]));
 }
 
@@ -1665,7 +1801,6 @@ void SettingsMenus_Show(void)
         fprintf(stderr, "[settings] cannot show %s\n", SETTINGS_MENU_NAME);
         return;
     }
-    s_hubNote[0] = '\0';
     ShowMenu(menu);
 }
 
@@ -1694,12 +1829,110 @@ static int DisplayOptions_SelfTest(void)
     return fails;
 }
 
+/* Drive the callbacks from the unpacked JSON without running a window loop. */
+static int test_press(int ordinal, uint16_t mask)
+{
+    MenuEntry *e = entry_at(ordinal);
+    if (e->isInvisible || e->isDisabled || !e->onSelect || !(e->controlMask & mask))
+        return 1;
+    SetCurrentEntry((uint16_t)ordinal);
+    _controlMask = mask;
+    CallMenuOnSelect((void *)e->onSelect, e);
+    return 0;
+}
+
+static int real_menu_selftest(void)
+{
+    uint8_t *hub = MenuJson_Load(SETTINGS_MENU_NAME), *page = MenuJson_Load(SETTINGS_PAGE_NAME);
+    if (!hub || !page) return 1;
+    UnpackMenu(hub, _currentMenu);
+    Menu *menu = (Menu *)_currentMenu;
+    enum { Hub_gameplay = 5, Hub_realistic = 6, Hub_display = 8 };
+    if (menu->numEntries < 10 || entry_at(Hub_gameplay)->downEntry != Hub_realistic ||
+        entry_at(Hub_display)->upEntry != Hub_realistic ||
+        (void *)entry_at(Hub_realistic)->onSelect != (void *)settingsMenu_realistic_OnSelect)
+        return 1;
+    UnpackMenu(page, _currentMenu);
+    if (menu->numEntries != Page_kNumEntries || !menu->onInit) return 1;
+
+    /* Start from an older file, including invalid values. The first change
+     * must replace an existing key, subsequent saves must keep it. */
+    char path[1024];
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = getenv("TEMP");
+    snprintf(path, sizeof path, "%s/swos-real-%lu.ini", tmp && *tmp ? tmp : "/tmp",
+             (unsigned long)SDL_GetPerformanceCounter());
+    FILE *f = fopen(path, "wx");
+    if (!f) return 1;
+    fputs("[gameplay]\nstyle=dos\npass_assist=8\npass_power=110\npass_line=true\n"
+          "[realistic]\nshot_assist=6\nzoom=3\noffside=maybe\n"
+          "[realistic_team1]\nline=-1\nstyle=7\norder1=4\norder2=2x\n[realistic_team2]\nattack_shape=13\n", f);
+    fclose(f);
+    PlatformInitOptions opts = {0};
+    PlatformInitOptions *savedOpts = g_arcadeOpts;
+    const char *savedPath = g_arcadeIniPath;
+    RealOptions saved = realOptions;
+    g_arcadeOpts = &opts;
+    g_arcadeIniPath = path;
+    Settings_Load(&opts, path);
+    int fails = memcmp(&realOptions, &realDefaults, sizeof realOptions) != 0;
+    s_page = &k_realPage;
+    s_parent = NULL;
+    menu->onInit();
+    for (int i = 0; i < k_realPage.count; i++) {
+        const int ordinal = Page_label0 + 2 * i + 1;
+        const Row *row = &s_realRows[i];
+        fails += test_press(ordinal, 0x20);
+        if (!row->link) continue;
+        if (s_page != row->link || menu->selectedEntry != entry_at(Page_label0 + 1) ||
+            menu->selectedEntry->upEntry != Page_exit) { fails++; break; }
+        if (s_page == &k_passPage) {
+            for (int j = 0; j < s_page->count; j++)
+                fails += test_press(Page_label0 + 2 * j + 1, 0x80);
+        } else {
+            for (int j = 0; j < s_page->count; j++) {
+                const Row *r = &s_page->rows[j];
+                int at = *r->value, dir = row->labelColor == kLabelPlayer1 ? 1 : -1;
+                fails += test_press(Page_label0 + 2 * j + 1, dir > 0 ? 0x80 : 0x40);
+                if (*r->value != step(at, dir, realFieldMax[r->field->type] + 1)) fails++;
+            }
+        }
+        fails += test_press(Page_exit, 0x20);
+        if (s_page != &k_realPage || menu->selectedEntry != entry_at(ordinal)) { fails++; break; }
+    }
+    RealOptions changed = realOptions;
+    memset(&opts, 0, sizeof opts);
+    Settings_Load(&opts, path);
+    TeamGeneralInfo team = { .teamNumber = 2 };
+    if (memcmp(&changed, &realOptions, sizeof changed) || realOptions.shotAssist != 7 ||
+        !realOptions.offside || realOptions.zoom != 1 || opts.dos_gameplay != GAMEPLAY_DOS ||
+        opts.pass_assist != 10 || opts.pass_power != 115 || opts.pass_line ||
+        Real_Plan(&team)->style != STYLE_WIDE || Real_Plan(&team)->defenseShape != 12 ||
+        Real_Plan(&team)->order[10] != ORDER_MARK || realOptions.plan[0].order[1] != ORDER_HOLD ||
+        realOptions.plan[0].order[0] != ORDER_AUTO) fails++;
+    if (!fails) {
+        for (int i = 0; i < 7; i++) fails += test_press(Page_label0 + 1, 0x40);
+        if (strcmp(s_values[0], "OFF (MANUAL)")) fails++;
+        fails += test_press(Page_label0 + 5, 0x80);
+        Settings_Load(&opts, path);
+        if (realOptions.shotAssist || realOptions.zoom != 2) fails++;
+    }
+    remove(path);
+    realOptions = saved;
+    g_arcadeOpts = savedOpts;
+    g_arcadeIniPath = savedPath;
+    s_page = s_parent = NULL;
+    _controlMask = 0;
+    return fails;
+}
+
 /* --settings-menus-selftest: every page's rows shown and changed both ways and back, with no
  * window or device, and the three menus loaded. Returns the number of failures. */
 int SettingsMenus_SelfTest(void)
 {
     static const Page *const pages[] = { &k_controlsPage, &k_videoPage, &k_audioPage, &k_gameplayPage,
-                                         &k_displayPage, &k_rulesPage };
+                                         &k_displayPage, &k_rulesPage, &k_realPage, &k_passPage,
+                                         &k_planPages[0], &k_planPages[1], &k_orderPages[0], &k_orderPages[1] };
     int fails = 0;
     SettingsMenus_Init();
     {
@@ -1746,7 +1979,7 @@ int SettingsMenus_SelfTest(void)
         }
         for (int32_t i = 0; i < pages[p]->count; i++) {
             char v[kValueLen];
-            pages[p]->rows[i].show(v, kValueLen);
+            row_show(&pages[p]->rows[i], v, kValueLen);
             if (!v[0] || strlen(v) > 21) {
                 fprintf(stderr, "[settings-selftest] FAIL: %s / %s shows \"%s\"\n", pages[p]->title, pages[p]->rows[i].label, v);
                 fails++;
@@ -1764,6 +1997,10 @@ int SettingsMenus_SelfTest(void)
         if (memcmp(was, _kColorTableShine, sizeof was)) { fails++; fprintf(stderr, "[settings-selftest] FAIL: flashing cursor not restored\n"); }
     }
     fails += DisplayOptions_SelfTest();     /* (launcher options, agent B) */
+    if (real_menu_selftest()) {
+        fprintf(stderr, "[settings-selftest] FAIL: REALISTIC V2 menu or SWOS.ini round trip\n");
+        fails++;
+    }
     {   /* the three menus load (their entry count is checked by --menu-selftest) */
         static const char *const names[] = { SETTINGS_MENU_NAME, SETTINGS_PAGE_NAME, JOYPAD_CONFIG_NAME };
         for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)

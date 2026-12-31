@@ -5,6 +5,7 @@
  */
 #include "sim_only.h"
 #include "camera.h"
+#include "realistic_view.h"
 #include "game_types.h"
 #include "scroll_blit.h"
 #include "display.h"      /* _screen_width — widescreen pan-range clamp in MoveView */
@@ -216,11 +217,18 @@ void Render_PublishScrollSubpixel(void)
      * without clearing the fraction, so a pinned camera can carry a stale <1 px residual:
      * harmless, a constant sub-pixel offset that self-corrects once the camera moves. */
     s_scroll_frac_y = (uint16_t)((uint32_t)Render_CameraY16() & 0xFFFFu);
+#ifndef SWOS_DET_PROBE
+    if (RealView_Zoomed()) {
+        /* The presenter shifts by fractions of an output pixel. */
+        s_scroll_frac_x = (uint16_t)realView.x16;
+        s_scroll_frac_y = (uint16_t)realView.y16;
+    }
+#endif
 
     s_scroll_frac_ms = Platform_NowMs();
 }
 
-/* Returns 0 (and leaves *fx/*fy at 0) unless a match frame published recently. */
+/* Returns 0 (and leaves *fx and *fy at 0) unless a match frame published recently. */
 int Render_ScrollSubpixel(uint16_t *fx, uint16_t *fy)
 {
     extern uint64_t Platform_NowMs(void);
@@ -291,6 +299,14 @@ void ScrollToCurrent(void)
     s_picture = s_pictureNext;
     s_picture.on &= !s_inCameraPan;
     s_pictureNext.on = 0;
+#ifndef SWOS_DET_PROBE
+    RealView_Begin(!s_inCameraPan && !s_picture.on);
+    if (RealView_Zoomed() || realView.leadX16 || realView.leadY16) {
+        s_picture.on = 1;
+        s_picture.x16 = RealView_World16(realView.x16);
+        s_picture.y16 = RealView_World16(realView.y16);
+    }
+#endif
     /* SDL: incremental scroll blits are no-ops (see scroll_blit.c).
      * Instead, redraw the whole visible pitch from the chunky tile
      * bank each call — matches swos-port-c's whole-screen chunky
