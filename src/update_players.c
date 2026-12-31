@@ -977,7 +977,8 @@ not_in_penalty:
     return_last_player_block:
         if (_gameStatePl != ST_GAME_IN_PROGRESS)
             goto not_controlled_player;
-        if ((_frameCount & 0xE) != 0)
+        /* Recompute normal positioning on the first poll after Y is released. */
+        if ((_frameCount & 0xE) != 0 && !(Realistic_Live() && Realistic_WasRushing(team)))
             goto clamp_keeper_y_min;
         goto idle_player_common_path;
 
@@ -1470,6 +1471,9 @@ not_in_penalty:
                 if (team->currentAllowedDirection >= 0) goto compute_oob_dir_mask_and_block;
                 manualRun = team->playerNumber != 0; /* brake without changing facing */
                 goto snap_dest;
+            case REAL_SLIDE:
+                if (player->ballDistance <= 64) goto tackle_contact;
+                goto finalize;
             case REAL_DESTINATION:
                 goto finalize;
             case REAL_RELEASE:
@@ -1693,7 +1697,7 @@ not_in_penalty:
 
     handle_fire_for_tackle_or_header:
         /* Tackle attempt */
-        if (player->playerOrdinal != 1 && team->fireThisFrame &&
+        if (player->playerOrdinal != 1 && team->fireThisFrame && !(Realistic_Live() && team->playerNumber) &&
             team->currentAllowedDirection >= 0 && team->plNotFarFromBall) {
             if (team->ballLessEqual4 || team->ball4To8) {
                 Sprite *passTarget = team->passToPlayerPtr;
@@ -2016,6 +2020,7 @@ not_in_penalty:
         if ((uint32_t)player->ballDistance > 64)
             goto tackle_off_ball_foul_check;
 
+    tackle_contact:
         /* tackle_check_ball_proximity */
         if (team->ballLessEqual4 || team->ball4To8) {
             /* tackle_setup_attempt_context */
@@ -2031,6 +2036,7 @@ not_in_penalty:
                 PlayerTackledTheBallWeak(player, team);
             else
                 PlayerTackledTheBallStrong(player, team);
+            if (Realistic_Live()) Realistic_SlideBall(team, player);
 
             team->lastHeadingTacklingPlayer = player;
             team->passKickTimer = 25;
@@ -2347,7 +2353,7 @@ not_in_penalty:
         /* inplay_try_begin_tackle -- the receiver's slide. Not on a human's team with [tweaks]
          * tackle_controlled_player (only the player he controls slides) or no_teammate_tackles
          * while his player has the ball (include/tweaks.h). */
-        if (player->playerOrdinal != 1 && team->fireThisFrame &&
+        if (player->playerOrdinal != 1 && team->fireThisFrame && !(Realistic_Live() && team->playerNumber) &&
             team->currentAllowedDirection >= 0 && team->plNotFarFromBall &&
             !(team->playerNumber != 0 &&
               (Tweaks_On(TWEAK_TACKLE_CONTROLLED_PLAYER) || teammate_has_ball(team)))) {
@@ -2797,6 +2803,9 @@ not_in_penalty:
         player->destY = player->y.s.i;
 
     finalize:
+        if (Realistic_Live() && player->playerOrdinal == 1 && !_goalkeeperSkipFlag &&
+            Realistic_Rush(team, player))
+            player->speed = _kGoalkeeperMoveToBallSpeed;
         /* UpdatePlayerSpeed */
         UpdatePlayerSpeed(player, team);
 
@@ -2811,7 +2820,10 @@ not_in_penalty:
                     player->destX, player->destY,
                     player->x.s.i, player->y.s.i,
                     player->speed, &outDX, &outDY);
-                if (Realistic_Live()) Realistic_Motion(team, player, &outDX, &outDY);
+                if (Realistic_Live()) {
+                    Realistic_Motion(team, player, &outDX, &outDY);
+                    if (player->playerState == PL_TACKLING) dir = player->direction * 32;
+                }
             }
             player->deltaX.raw = outDX;
             player->deltaY.raw = outDY;

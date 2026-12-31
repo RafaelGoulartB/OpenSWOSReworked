@@ -49,6 +49,19 @@ Module['preRun'].push(function chooseMatchAssets() {
       Chute com B (X no teclado). Em Options → Settings → Gameplay, ajuste a força em
       Realistic Pass Power e a assistência em Realistic Pass Assist. Para ocultar a linha de mira,
       selecione OFF em Options → Settings → Display → Realistic Pass Line.</small>
+    <details>
+      <summary>Como pedir apoio no ataque</summary>
+      <small>Toque em LB (Z) para pedir uma infiltração ou em RB (V) para chamar um companheiro
+      para perto. Para fazer uma tabela, segure LB (Z) e passe com A (Ctrl). Quem fez o passe
+      corre para receber de volta.</small>
+    </details>
+    <details>
+      <summary>Como defender</summary>
+      <small>Use o analógico esquerdo ou as setas. Segure LT (C) para conter e RT (Shift) para correr.
+      Use A (Ctrl) para o bote e B (X) para o carrinho. Troque com LB (Z) ou aponte o analógico
+      direito (I J K L). Segure RB (V) para pedir pressão e Y (G) para chamar o goleiro.
+      A tecla R abre o replay.</small>
+    </details>
     <input type="file" webkitdirectory multiple hidden>
     <button type="button">Escolher pasta assets</button>
     <small>Os arquivos ficam neste navegador. Nada é enviado ao servidor.</small>
