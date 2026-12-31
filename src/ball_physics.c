@@ -628,6 +628,11 @@ has_picture:
         ball->direction = dir;
     }
 
+    /* Both teams see this same 50 Hz step, before friction, boundary
+     * checks, shadow and landing prediction consume its displacement. */
+    if (Realistic_Live() && !_hideBall && !ball->deltaZ.raw && ball->z.s.i <= 4)
+        Realistic_GroundMotion(ball);
+
     /* ---- Apply friction ---- */
     {
         int16_t friction = _kBallGroundConstant;

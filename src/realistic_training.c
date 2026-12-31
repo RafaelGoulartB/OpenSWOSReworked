@@ -24,8 +24,9 @@
 extern uint16_t _frameCount, _lastFrameTicks, _topTeamPlayerNo, _bottomTeamPlayerNo;
 extern uint16_t _teamPlayingUp, _gameStatePl, _trainingGame, _currentGameTick, _currentTick;
 extern TeamGame *_topTeamPtr, *_bottomTeamPtr;
-extern TeamGeneralInfo _topTeamData, _bottomTeamData;
+extern TeamGeneralInfo _topTeamData, _bottomTeamData, *_lastTeamPlayed;
 extern Sprite _ballSprite;
+extern Sprite *_lastPlayerPlayed;
 extern AnimTable _playerNormalStandingAnimTable;
 extern int InputSDL_Init(void);
 extern void InputSDL_Shutdown(void);
@@ -63,7 +64,6 @@ static void startDrill(int pressure)
     for (int t = 0; t < 2; t++) {
         TeamGeneralInfo *team = teams[t];
         team->tactics = 12 + t;
-        team->ballInPlay = team->ballOutOfPlay = 1;
         for (int i = 0; i < 11; i++) {
             Sprite *p = team->spritesTable[i];
             *p = (Sprite){.playerOrdinal = i + 1,
@@ -92,6 +92,8 @@ static void startDrill(int pressure)
     _ballSprite = (Sprite){.direction = -1, .frameDelay = 5, .imageIndex = -1, .cycleFramesTimer = 1};
     place(&_ballSprite, 237, 449);
     UpdateBall();
+    for (int t = 0; t < 2; t++)
+        teams[t]->ballInPlay = teams[t]->ballOutOfPlay = 1;
 }
 
 static void simulateFrame(void)
@@ -130,6 +132,23 @@ static void passUpfield(void)
     tick(0);
 }
 
+static Sprite *incoming(int selected, int parity, int dx, int dy, int speed)
+{
+    startDrill(0);
+    _frameCount = parity;
+    Sprite *p = _topTeamData.spritesTable[1];
+    p->direction = 6;
+    if (selected) {
+        _topTeamData.passingToPlayer = _topTeamData.passingBall = 1;
+        _topTeamData.passToPlayerPtr = p;
+    }
+    place(&_ballSprite, p->x.s.i + dx, p->y.s.i + dy);
+    _ballSprite.direction = 2;
+    _ballSprite.speed = speed;
+    _ballSprite.destX = 650;
+    return p;
+}
+
 /* Measure the end of the guide and check that each pixel belongs to the line. */
 static int endX, endY, linePixels;
 static void recordLine(int x, int y)
@@ -145,12 +164,6 @@ static int hasPassLine(void)
     return linePixels > 0;
 }
 
-/* Exercise the game input path, including alternate-team polling. */
-static int selftest(void)
-{
-    static PlatformInitOptions opts = {.pass_assist = REAL_PASS_DEFAULT, .pass_power = REAL_PASS_POWER_DEFAULT, .pass_line = 1};
-    g_arcadeOpts = &opts;
-    int failures = 0;
 #define CHECK(test)                                                                                            \
     do {                                                                                                       \
         if (!(test)) {                                                                                         \
@@ -158,6 +171,224 @@ static int selftest(void)
             failures++;                                                                                        \
         }                                                                                                      \
     } while (0)
+
+static int receptionTests(void)
+{
+    int failures = 0;
+    Sprite *b = &_ballSprite;
+    for (int parity = 0; parity <= 1; parity++) {
+        /* The old 25 Hz samples straddled (0,6) at (-4,6) and (+4,6).
+         * Check last touch separately: a technical spill is still contact. */
+        for (int selected = 0; selected <= 1; selected++) {
+            Sprite *p = incoming(selected, parity, selected ? -18 : -11, 6, selected ? 1792 : 2048);
+            play(8, 0);
+            CHECK(_lastPlayerPlayed == p && Realistic_Owner() == p);
+            CHECK(teams[0]->controlledPlayer == p && !teams[0]->passingToPlayer);
+        }
+        /* Both endpoints of a single 50 Hz step miss. Move the line from
+         * just inside to just outside the leg, keeping the integer y. */
+        for (int outside = 0; outside <= 1; outside++) {
+            Sprite *p = incoming(0, parity, -4, 6, 2048);
+            b->x.raw += 32768;
+            b->y.raw += 32768 + (outside ? 128 : -128);
+            int start = b->x.raw;
+            tick(0);
+            CHECK(outside ? !_lastPlayerPlayed : _lastPlayerPlayed == p);
+            CHECK(outside ? b->x.raw - start > 3 * 65536 : b->x.raw > start && b->x.raw - start < 2 * 65536);
+
+            p = incoming(0, parity, -7, 2, 2048);
+            p->direction = 7;
+            if (outside) b->x.raw -= 16384;
+            b->destY = b->y.s.i + b->destX - b->x.s.i;
+            tick(0);
+            CHECK(outside ? !_lastPlayerPlayed : _lastPlayerPlayed == p);
+        }
+
+        /* Both bodies reach in one step. The nearer interception wins
+         * even against an explicit receiver and the opposite poll order. */
+        for (int first = 0; first < 2; first++) {
+            Sprite *p = incoming(1, parity, -10, 0, 2048);
+            Sprite *q = teams[1]->spritesTable[1];
+            q->sentAway = 0;
+            place(q, p->x.s.i + (first ? -1 : 1), p->y.s.i);
+            tick(0);
+            CHECK(Realistic_Owner() == (first ? q : p));
+            CHECK(teams[first]->playerHasBall && !teams[!first]->playerHasBall);
+            CHECK(!teams[0]->passToPlayerPtr && !teams[0]->passingToPlayer);
+
+            /* Exact overlap: favour the intercepting side symmetrically. */
+            p = incoming(0, parity, -3, 0, 1400);
+            q->sentAway = 0;
+            place(q, p->x.s.i, p->y.s.i);
+            _lastTeamPlayed = teams[!first];
+            tick(0);
+            CHECK(Realistic_Owner() == (first ? q : p));
+        }
+
+        /* Release before a very hard ball arrives. The next stick sample
+         * must neither redirect the buffered kick nor trigger a spill. */
+        Sprite *p = incoming(1, parity, -22, 0, 3000);
+        squads[0].players[1].ballControl = 0;
+        _lastTeamPlayed = teams[0];
+        _lastPlayerPlayed = teams[0]->passingKickingPlayer = teams[0]->spritesTable[2];
+        teams[0]->passKickTimer = 25;
+        teams[0]->passInProgress = 1;
+        tick(MATCH_FIRE);
+        tickInput(MATCH_DOWN, (RealisticInput){-3800, 25000});
+        play(6, MATCH_LEFT);
+        CHECK(!Realistic_Owner() && teams[0]->passingKickingPlayer == p);
+        CHECK(b->deltaY.raw > 0 && fabs((double)b->deltaX.raw / b->deltaY.raw + 0.152) < 0.0001);
+
+        p = incoming(0, parity, -6, 0, 2350);
+        for (int frame = 0; frame < 3; frame++)
+            tickInput(MATCH_FIRE, (RealisticInput){.shot = 1});
+        CHECK(!Realistic_Owner() && teams[0]->shooting && !teams[0]->passInProgress && b->deltaZ.raw > 0);
+    }
+
+    /* On the other team's tick the player continues his existing step.
+     * He can stretch into the path, but cannot run past his destination. */
+    Sprite *p = incoming(0, 1, -4, 7, 2048);
+    p->deltaY.raw = 65536;
+    p->destY += 8;
+    tick(0);
+    CHECK(Realistic_Owner() == p);
+    p = incoming(0, 1, -4, 7, 2048);
+    p->deltaY.raw = 65536;
+    tick(0);
+    CHECK(!_lastPlayerPlayed && p->y.s.i == 449);
+
+    /* Face the same pass with the toes, side or back of the body. */
+    for (int dir = 0; dir <= 4; dir += 2) {
+        for (int gap = 6; gap <= 7; gap++) {
+            p = incoming(0, 1, 0, gap, 1400);
+            p->direction = dir;
+            tick(0);
+            CHECK((_lastPlayerPlayed == p) == (dir == 4 || (dir == 2 && gap == 6)));
+        }
+    }
+
+    /* Read the actual ball offsets during the touch, before normal carry.
+     * A neutral stick cushions, following opens up space, opposing brakes. */
+    const int keys[] = {0, MATCH_RIGHT, MATCH_LEFT, MATCH_UP, MATCH_DOWN, MATCH_DOWN};
+    const int aimX[] = {0, 0, 0, 0, 2100, 2300};
+    double offset[6];
+    for (int i = 0; i < 6; i++) {
+        p = incoming(0, 1, -8, 0, 1024);
+        tickInput(keys[i], (RealisticInput){aimX[i], aimX[i] ? 30000 : 0});
+        CHECK(Realistic_LastTouch() == REAL_TOUCH_CLOSE);
+        for (int frame = 0; frame < 11; frame++) {
+            tick(0);
+            CHECK(hypot(b->deltaX.raw, b->deltaY.raw) <= 1.5 * 65536 + 1);
+        }
+        CHECK(Realistic_Owner() == p);
+        offset[i] = (b->x.raw - p->x.raw) / 65536.;
+        if (i == 3) CHECK(b->y.s.i < p->y.s.i && fabs(offset[i]) < 0.001);
+        if (aimX[i]) CHECK(fabs(offset[i] * 65536 / (b->y.raw - p->y.raw) - aimX[i] / 30000.) < 0.0001);
+    }
+    CHECK(offset[0] < 0 && offset[0] > -3 && offset[1] > 5 && offset[2] < 0 && offset[4] < offset[5]);
+
+    /* P2's raw stick is independent of P1's, including on an interception. */
+    p = incoming(0, 0, -8, 0, 1024);
+    Sprite *q = teams[1]->spritesTable[1];
+    teams[1]->playerNumber = 2;
+    q->sentAway = 0;
+    place(q, p->x.s.i, p->y.s.i);
+    place(p, 300, 449);
+    Realistic_Sample(2, (RealisticInput){3000, -24000}, MATCH_UP);
+    play(11, MATCH_DOWN);
+    CHECK(Realistic_Owner() == q && b->y.raw < q->y.raw);
+    CHECK(fabs((double)(b->x.raw - q->x.raw) / (b->y.raw - q->y.raw) + 0.125) < 0.0001);
+
+    /* Speed changes the outcome without a random roll. The middle grade
+     * comes back under control on the second motion. The last two spill. */
+    const int speed[] = {1200, 1900, 2450, 2900, 3200};
+    double reach[5];
+    for (int i = 0; i < 5; i++) {
+        p = incoming(0, 1, -8, 0, speed[i]);
+        tick(0);
+        CHECK(_lastPlayerPlayed == p && Realistic_LastTouch() == REAL_TOUCH_CLOSE + i);
+        CHECK(Realistic_Owner() == (i < 3 ? p : NULL));
+        play(10, 0);
+        reach[i] = fabs((b->x.raw - p->x.raw) / 65536.);
+        if (i == 2) {
+            play(6, 0);
+            CHECK(Realistic_Owner() == p && fabs((b->x.raw - p->x.raw) / 65536.) < 3);
+        }
+        if (i >= 3) CHECK(!Realistic_Owner() && b->speed > 0 && b->deltaX.raw > 0);
+    }
+    CHECK(reach[0] < reach[1] && reach[1] < reach[2] && reach[4] > reach[3]);
+    p = incoming(0, 1, -8, 0, 2450);
+    squads[0].players[1].ballControl = 7;
+    tick(0);
+    CHECK(Realistic_LastTouch() == REAL_TOUCH_GOOD);
+
+    /* No old path through an interruption, deflection or high ball. */
+    b->destX = 80;
+    b->speed = 1000;
+    tick(0);
+    CHECK(b->deltaX.raw < 0 && !Realistic_Owner());
+    incoming(1, 1, -8, 0, 1500);
+    tick(0);
+    CHECK(Realistic_Owner() == p && Realistic_LastTouch());
+    StopAllPlayers();
+    CHECK(!Realistic_LastTouch() && !Realistic_Owner());
+    place(b, 340, 450);
+    UpdateBall();
+    CHECK(b->x.s.i == 340 && !Realistic_Owner());
+    p = incoming(0, 1, -4, 0, 1024);
+    Sprite *keeper = teams[0]->spritesTable[0];
+    keeper->sentAway = 0;
+    place(keeper, p->x.s.i, p->y.s.i);
+    p->sentAway = 1;
+    tick(0);
+    CHECK(!_lastPlayerPlayed && !Realistic_Owner());
+    incoming(1, 0, -10, 0, 2048);
+    b->z.s.i = 10;
+    play(6, 0);
+    CHECK(!_lastPlayerPlayed && !Realistic_Owner());
+    incoming(0, 1, -4, 0, 2048);
+    _gameStatePl = ST_THROW_IN_CENTER_LEFT;
+    UpdateBall();
+    CHECK(!_lastPlayerPlayed && !Realistic_Owner());
+
+    /* Do not strand a CPU player just beyond heel reach. */
+    p = incoming(0, 0, 5, 0, 0);
+    teams[0]->playerNumber = 0;
+    play(4, 0);
+    CHECK(Realistic_Owner() == p);
+
+    /* Identical pace of arrival, first planted, then sprinting into it. */
+    p = incoming(0, 1, -8, 0, 2050);
+    tick(0);
+    CHECK(Realistic_LastTouch() == REAL_TOUCH_GOOD);
+    startDrill(0);
+    place(b, 285, 449);
+    play(2, MATCH_RIGHT);
+    play(2, 0);
+    play(11, MATCH_RIGHT);
+    CHECK(Realistic_Sprinting(p));
+    place(b, p->x.s.i + 6, p->y.s.i);
+    b->destX = 80;
+    b->speed = 2050;
+    tick(0);
+    CHECK(Realistic_LastTouch() == REAL_TOUCH_SECOND);
+
+    /* A backwards pass crosses the passer's own foot. */
+    startDrill(0);
+    play(10, 0);
+    play(2, MATCH_FIRE);
+    play(8, MATCH_LEFT);
+    CHECK(!Realistic_Owner() && teams[0]->passingKickingPlayer == p && b->deltaX.raw < 0);
+    printf("Ground reception: %s\n", failures ? "FAIL" : "PASS");
+    return failures;
+}
+
+/* Exercise the game input path, including alternate-team polling. */
+static int selftest(void)
+{
+    static PlatformInitOptions opts = {.pass_assist = REAL_PASS_DEFAULT, .pass_power = REAL_PASS_POWER_DEFAULT, .pass_line = 1};
+    g_arcadeOpts = &opts;
+    int failures = 0;
     startDrill(0);
     Sprite *p = _topTeamData.spritesTable[1], *q = _bottomTeamData.spritesTable[1];
     CHECK(Realistic_Live());
@@ -246,7 +477,9 @@ static int selftest(void)
     passUpfield();
     Sprite *target = _topTeamData.spritesTable[2];
     int wait = 0;
-    while (target->ballDistance > 24 * 24 && wait++ < 60)
+    /* Start the tap one poll earlier: the foot can now meet the ball
+     * during the approach, before the old point sample at the next poll. */
+    while (target->ballDistance > 32 * 32 && wait++ < 60)
         tick(0);
     CHECK(wait < 60 && !Realistic_Owner());
     opts.pass_assist = 0;
@@ -444,6 +677,7 @@ static int selftest(void)
                 lastSide = after->teamNumber;
                 CHECK(teams[lastSide - 1]->controlledPlayer == after);
                 CHECK(teams[lastSide - 1]->playerHasBall);
+                CHECK(!teams[2 - lastSide]->playerHasBall);
             }
             CHECK(!teams[0]->wonTheBallTimer && !teams[1]->wonTheBallTimer);
             if (_gameStatePl != ST_GAME_IN_PROGRESS || _ballSprite.x.s.i < 95 || _ballSprite.x.s.i > 575 ||
@@ -476,6 +710,8 @@ static int selftest(void)
         CHECK(_topTeamData.teamStatsPtr->foulsConceded == fouls + rear);
         CHECK(rear ? !Realistic_Live() : _ballSprite.speed > 0);
     }
+
+    failures += receptionTests();
 
 #if SDL_VERSION_ATLEAST(2, 0, 14) && !defined(SWOS_WASM_BUILD)
     /* Drive the real local match input path. The top team is P2, first
@@ -837,9 +1073,13 @@ static void drill(void)
             passer = NULL;
         else if (_topTeamData.passInProgress && kicker)
             passer = kicker;
+        static const char *const touches[] = {NULL, "AMORTECEU", "BOM DOMINIO", "SEGUNDO TOQUE",
+                                              "ESCAPOU", "TOQUE LONGO"};
+        const char *touch = touches[Realistic_LastTouch()];
         const char *status = paused                       ? (hasPad ? "START   CONTINUAR" : "P   CONTINUAR")
                              : ended                      ? (hasPad ? "X   NOVA JOGADA" : "R   NOVA JOGADA")
                              : ready                      ? (hasPad ? "MOVA PARA INICIAR" : "SETAS PARA INICIAR")
+                             : touch && _lastPlayerPlayed && _lastPlayerPlayed->teamNumber == 1 ? touch
                              : !owner                     ? "BOLA LIVRE"
                              : owner->teamNumber == 2     ? "RECUPERE A BOLA"
                              : Realistic_Sprinting(owner) ? "ARRANCADA"

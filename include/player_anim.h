@@ -9,6 +9,7 @@
 #include "game_types.h"
 
 void MovePlayers(void);
+void PlayerStepDelta(const Sprite *player, int32_t *dx, int32_t *dy);
 void SetPlayerAnimationTable(AnimTable *animTable, Sprite *sprite);
 void SetPlayerAnimationTableAndPictureIndex(AnimTable *animTable, Sprite *sprite);
 

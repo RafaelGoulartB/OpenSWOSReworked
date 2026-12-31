@@ -21,6 +21,11 @@ void Realistic_Sample(int player, RealisticInput input, int controls);
 int Realistic_Fire(TeamGeneralInfo *team, int16_t *counter);
 int Realistic_Pass(TeamGeneralInfo *team, Sprite *player);
 int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy);
+void Realistic_GroundMotion(Sprite *ball);
+
+enum { REAL_TOUCH_NONE, REAL_TOUCH_CLOSE, REAL_TOUCH_GOOD, REAL_TOUCH_SECOND,
+       REAL_TOUCH_LOOSE, REAL_TOUCH_HEAVY };
+int Realistic_LastTouch(void);
 
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
 void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int));
