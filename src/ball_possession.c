@@ -6,6 +6,7 @@
 #include "tweaks.h"            /* [tweaks] contest_own_ratings */
 #include "ball_possession.h"
 #include "realistic.h"
+#include "realistic_attack.h"
 #include "dos_sound.h"
 #include "math68k.h"  /* M68kShiftLeft16: a signed left shift is UB, and the two platforms differ */
 #include "game_types.h"
@@ -322,6 +323,7 @@ finalize_pass:
 pass_in_progress:
     /* Set pass-in-progress flag (asm: move.w #1,$80(a6) -- $80 = 128 = passInProgress) */
     team->passInProgress = 1;
+    if (Realistic_Live()) Attack_Pass(team, player);
 
     /* Play pass sample only during in-progress or non-throw-in states */
     if (_gameStatePl == ST_GAME_IN_PROGRESS)

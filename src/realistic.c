@@ -2,6 +2,7 @@
  * 25 Hz, integration at 50 Hz. All times below are team updates unless noted. */
 #if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
 #include "realistic.h"
+#include "realistic_attack.h"
 #include "ball_physics.h"
 #include "dos_mode.h"
 #include "netplay_match.h"
@@ -20,6 +21,8 @@
 
 extern int32_t CareerAutopilot_Active(void);
 extern int16_t _kBallGroundConstant;
+extern volatile uint16_t _paused;
+extern uint16_t _normalReplayRunning;
 extern int16_t _gameStatePl, _playingPenalties, _penalty, _playerHadBall, _inSubstitutesMenu;
 extern TeamGeneralInfo _topTeamData, _bottomTeamData, *_lastTeamPlayed;
 extern Sprite _ballSprite, *_lastPlayerPlayed;
@@ -42,7 +45,7 @@ typedef struct {
 typedef struct {
     RealisticInput last, release;
     int down, pressed, released, shot;
-    int fireHeld, consumed, tackle, slide, change, stickHeld;
+    int fireHeld, consumed, tackle, slide, change, pressure, stickHeld;
     int32_t slideX, slideY, selectX, selectY;
 } Buttons;
 
@@ -97,8 +100,10 @@ static int toward(const Sprite *p, int x, int y)
     return d < 0 ? -1 : ((d + 16) & 255) / 32;
 }
 
-static void release(void)
+/* A pass is the only release that can keep the attacking shape. */
+static void release(int passing)
 {
+    if (!passing) Attack_Reset();
     if (possession.team) possession.team->playerHasBall = 0;
     touchTimer = 0;
     memset(&possession, 0, sizeof possession);
@@ -107,7 +112,7 @@ static void release(void)
 void Realistic_Stop(void)
 {
     if (!enabled) return;
-    release();
+    release(0);
     flight.passer = NULL;
     memset(buttons, 0, sizeof buttons);
     memset(sides, 0, sizeof sides);
@@ -128,6 +133,7 @@ void Realistic_Begin(void)
     enabled = _gameplayStyleOption == GAMEPLAY_REALISTIC && !NetplayMatch_Enabled() && !Rollback_Enabled() &&
               !ReplayTest_Running() && !SrpResim_Armed() && !CareerAutopilot_Active();
     if (enabled) {
+        Attack_Drill(0);
         memset(runners, 0, sizeof runners);
         Realistic_Stop();
     }
@@ -168,7 +174,9 @@ void Realistic_CancelInput(int player)
     Buttons *b = &buttons[player - 1];
     /* Require a neutral sample before accepting an edge after a pause,
      * focus loss or device replacement. Held movement is still live. */
-    *b = (Buttons){.consumed = 1, .stickHeld = 1, .fireHeld = 1, .last = {.shot = 1, .change = 1}};
+    *b = (Buttons){.consumed = 1, .stickHeld = 1, .fireHeld = 1,
+                   .last = {.shot = 1, .shoulders = REAL_LB | REAL_RB}};
+    if (possession.team && possession.team->playerNumber == player) Attack_CancelInput();
     TeamGeneralInfo *team = humanTeam(player);
     if (team) {
         Side *s = side(team);
@@ -183,7 +191,22 @@ void Realistic_Sample(int player, RealisticInput input, int controls)
 {
     Buttons *b = &buttons[player - 1];
     int down = (controls & MATCH_FIRE) != 0;
+    int disconnected = b->last.device && b->last.device != input.device;
+    if (_paused || _normalReplayRunning || _inSubstitutesMenu ||
+        (disconnected && (b->fireHeld || b->last.shot || b->last.shoulders))) {
+        Realistic_CancelInput(player);
+        return;
+    }
+    /* Resolve both shoulder buttons on the same edge, before the team
+     * poll. Holding a support call across a turnover cannot send a presser. */
     int defending = Realistic_Defending(player);
+    int pressed = input.shoulders & ~b->last.shoulders;
+    if (!defending || !(input.shoulders & REAL_RB)) b->pressure = 0;
+    else if (pressed & REAL_RB) b->pressure = 1;
+    if (defending && (pressed & REAL_LB)) b->change = 1;
+    if (!defending && possession.team && possession.team->playerNumber == player &&
+        !possession.team->resetControls && !b->consumed)
+        Attack_Input(input.shoulders, pressed, down || b->down, input.shot);
     if (!input.x && !input.y) {
         input.x = !!(controls & MATCH_RIGHT) - !!(controls & MATCH_LEFT);
         input.y = !!(controls & MATCH_DOWN) - !!(controls & MATCH_UP);
@@ -197,7 +220,6 @@ void Realistic_Sample(int player, RealisticInput input, int controls)
             b->selectY = input.rightY;
         }
     }
-    if (defending && input.change && !b->last.change) b->change = 1;
     if (!defending) b->change = b->selectX = b->selectY = b->slide = b->tackle = 0;
 
     if (defending && _ballSprite.z.s.i <= 8) {
@@ -325,7 +347,7 @@ void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int))
     if (!Realistic_Live() || !team || !team->playerNumber || !outfielder(possession.player) ||
         team->resetControls || _inSubstitutesMenu || _ballSprite.z.s.i > 4) return;
     const Buttons *b = &buttons[team->playerNumber == 2];
-    if (!b->down || b->shot || b->last.shot) return;
+    if (!b->down || b->consumed || b->shot || b->last.shot) return;
 
     PassDirection d = passDirection(team, possession.player, b->last);
     /* Leave a gap at the ball. If aiming through the carrier, slide the
@@ -390,6 +412,7 @@ int Realistic_PassMotion(Sprite *ball, int32_t *dx, int32_t *dy)
     if (flight.passer != _lastPlayerPlayed || flight.destX != ball->destX ||
         flight.destY != ball->destY || !ball->speed || ball->deltaZ.raw) {
         flight.passer = NULL;
+        Attack_Reset();
         return 0;
     }
     *dx = (int32_t)round(flight.x * ball->speed * 128);
@@ -443,7 +466,7 @@ Sprite *Realistic_Defender(TeamGeneralInfo *team)
     int request = b->change || tilt;
     b->selectX = b->selectY = b->change = 0;
     if (s->switchDelay) s->switchDelay--;
-    if (current && !request && (s->manual || s->switchDelay || b->last.pressure ||
+    if (current && !request && (s->manual || s->switchDelay || b->pressure ||
                                b->last.contain || b->tackle || b->slide)) return current;
     Sprite *best = current;
     double score = current && !request ? defenseScore(team, current) - 14 : HUGE_VAL;
@@ -502,7 +525,7 @@ void Realistic_Prepare(TeamGeneralInfo *team)
         if (p == _lastPlayerPlayed && touchInterrupted(&_ballSprite))
             runner(p)->recover = 2; /* let the deflection leave this foot */
         side(possession.team)->passWindow = 0;
-        release();
+        release(0);
         p = NULL;
     }
     if (possession.team == team) team->controlledPlayer = p;
@@ -528,6 +551,7 @@ void Realistic_Prepare(TeamGeneralInfo *team)
         clearTarget(team);
     }
 
+    Attack_Prepare(team, p, team->playerNumber && buttons[team->playerNumber == 2].down);
     if (!defending) {
         s->manual = s->switchDelay = 0;
         s->presser = NULL;
@@ -593,7 +617,7 @@ int Realistic_Slide(TeamGeneralInfo *team, Sprite *p)
     }
     if (possession.player && (team == possession.team || accessToBall(p) <= 0)) return 0;
     if (possession.player) runner(possession.player)->recover = 6;
-    release();
+    release(0);
     return 1;
 }
 
@@ -636,7 +660,7 @@ static int standingTackle(TeamGeneralInfo *team, Sprite *p)
                        1.4 * r->sprint - r->effort / 120;
         if (facing >= 0 && distance <= reach) {
             runner(owner)->recover = 7;
-            release();
+            release(0);
             return 1;
         }
     }
@@ -677,7 +701,7 @@ static int challenge(TeamGeneralInfo *team, Sprite *p)
         return 0;
     }
     runner(owner)->recover = 7;
-    release();
+    release(0);
     return 1;
 }
 
@@ -751,6 +775,7 @@ static int receive(TeamGeneralInfo *team, Sprite *p, int won)
                      (int)(360 * runner(p)->sprint) - 130 * pi->ballControl;
     registerTouch(team, p, won);
     if (!won && difficulty > 1850) {
+        Attack_Reset();
         /* A hard ball against the run escapes along its incoming line. */
         b->speed = limit(difficulty / 2, 800, 1280);
         runner(p)->recover = 5;
@@ -758,6 +783,7 @@ static int receive(TeamGeneralInfo *team, Sprite *p, int won)
     }
     possession.team = team;
     possession.player = p;
+    Attack_Touch(team, p);
     possession.settle = limit(3 + difficulty / 450, 3, 7);
     possession.touchDir = dir;
     return 1;
@@ -874,6 +900,7 @@ static void firstTouch(Sprite *b, const Contact *hit)
         touchTimer = 32; /* physics frames, for the drill */
     }
     if (!firstTime && grade >= REAL_TOUCH_LOOSE) {
+        Attack_Reset();
         /* A bobble stays recoverable. A heavy touch keeps more momentum.
          * Both are genuinely free balls, including for nearby defenders. */
         int heavy = grade == REAL_TOUCH_HEAVY;
@@ -890,6 +917,7 @@ static void firstTouch(Sprite *b, const Contact *hit)
 
     possession.team = team;
     possession.player = p;
+    Attack_Touch(team, p);
     possession.firstTime = firstTime;
     team->playerHasBall = 1;
     b->speed = 0;
@@ -947,7 +975,7 @@ static void dribble(Sprite *b)
     double x = (b->x.raw - p->x.raw) / 65536., y = (b->y.raw - p->y.raw) / 65536.;
     double distance = hypot(x, y);
     if (distance > 8) {
-        release();
+        release(0);
         return;
     }
     if (--possession.roll == 0) {
@@ -1026,7 +1054,7 @@ static void assignPressure(TeamGeneralInfo *team)
 {
     Side *s = side(team);
     Sprite *human = team->controlledPlayer;
-    int request = buttons[team->playerNumber - 1].last.pressure;
+    int request = buttons[team->playerNumber - 1].pressure;
     Sprite *best = NULL;
     double score = request ? 180 : 55;
     if (request || (human && human->ballDistance > sq(32) && possession.player && press(team))) {
@@ -1100,8 +1128,9 @@ static void mark(TeamGeneralInfo *team, Sprite *p)
 
 void Realistic_OffBall(TeamGeneralInfo *team, Sprite *p)
 {
-    if (!outfielder(p) || possession.team == team) return;
-    if (p == side(team)->presser) {
+    if (!outfielder(p)) return;
+    /* The defending side may keep pressing while a pass is in flight. */
+    if (possession.team != team && p == side(team)->presser) {
         if (possession.player) mark(team, p);
         else {
             p->destX = limit(_ballSprite.x.s.i + _ballSprite.deltaX.raw / 8192, 81, 590);
@@ -1109,7 +1138,10 @@ void Realistic_OffBall(TeamGeneralInfo *team, Sprite *p)
         }
         return;
     }
-    if (!possession.player) return;
+    if (!possession.player || possession.team == team) {
+        Attack_Position(team, p);
+        return;
+    }
     int bx = _ballSprite.x.s.i, by = _ballSprite.y.s.i;
     if (p == side(team)->cover) {
         int goal = team == &_topTeamData ? -1 : 1;
@@ -1181,7 +1213,7 @@ int Realistic_Control(TeamGeneralInfo *team, Sprite *p)
         }
     }
     if (team->quickFire || team->normalFire) {
-        release();
+        release(team->quickFire && !team->normalFire);
         /* The animation uses eight directions. Take even that from the
          * buffered pass, so a later stick movement cannot turn a neutral pass. */
         if (!cpu && team->quickFire)
@@ -1282,6 +1314,10 @@ void Realistic_Motion(TeamGeneralInfo *team, Sprite *p, int32_t *dx, int32_t *dy
     int sprint = controlled && !team->playerNumber &&
                  (closing ? press(team) : !carrying && p->ballDistance > sq(55));
     int pace = controlled ? 55 : p == team->passToPlayerPtr ? 58 : 35;
+    if (!controlled && p != team->passToPlayerPtr) {
+        enum AttackRole role = Attack_Destination(team, p, NULL, NULL);
+        if (role) pace = role == ATK_DEPTH || role == ATK_OVERLAP || role == ATK_FOLLOW ? 55 : 44;
+    }
     if (p == side(team)->cover) pace = 46;
     if (p == side(team)->presser) {
         pace = 55;
