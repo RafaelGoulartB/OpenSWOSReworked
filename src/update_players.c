@@ -322,6 +322,7 @@ not_in_penalty:
 
     for (i = 10; i >= 0; i--) {
         Sprite *player = *sprPtr++;
+        int manualRun = 0;
 
         /* Copy direction, compute isMoving */
         player->playerDirection = player->direction;
@@ -1466,8 +1467,9 @@ not_in_penalty:
         if (Realistic_Live()) {
             switch (Realistic_Control(team, player)) {
             case REAL_MOVE:
-                if (team->currentAllowedDirection < 0) goto snap_dest;
-                goto compute_oob_dir_mask_and_block;
+                if (team->currentAllowedDirection >= 0) goto compute_oob_dir_mask_and_block;
+                manualRun = team->playerNumber != 0; /* brake without changing facing */
+                goto snap_dest;
             case REAL_DESTINATION:
                 goto finalize;
             case REAL_RELEASE:
@@ -1736,6 +1738,11 @@ not_in_penalty:
             goto finalize;
 
     compute_oob_dir_mask_and_block:
+        if (Realistic_Live() && team->playerNumber && player == team->controlledPlayer &&
+            player->playerOrdinal > 1 && player->playerState == PL_NORMAL) {
+            manualRun = 1;
+            goto finalize;
+        }
         {
             int16_t px = player->x.s.i;
             int16_t py = player->y.s.i;
@@ -2796,11 +2803,16 @@ not_in_penalty:
         /* Calculate delta X/Y from dest, current pos, speed */
         {
             int32_t outDX, outDY;
-            int16_t dir = (int16_t)CalculateDeltaXAndY(
-                player->destX, player->destY,
-                player->x.s.i, player->y.s.i,
-                player->speed, &outDX, &outDY);
-            if (Realistic_Live()) Realistic_Motion(team, player, &outDX, &outDY);
+            int16_t dir;
+            if (Realistic_Live() && manualRun) {
+                dir = Realistic_Run(team, player, &outDX, &outDY);
+            } else {
+                dir = (int16_t)CalculateDeltaXAndY(
+                    player->destX, player->destY,
+                    player->x.s.i, player->y.s.i,
+                    player->speed, &outDX, &outDY);
+                if (Realistic_Live()) Realistic_Motion(team, player, &outDX, &outDY);
+            }
             player->deltaX.raw = outDX;
             player->deltaY.raw = outDY;
 

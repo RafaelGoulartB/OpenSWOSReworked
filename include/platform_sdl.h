@@ -150,7 +150,7 @@ typedef struct {
                                               * "host" or "host:port". Typed on the login menu and saved
                                               * there; empty = a server on this machine. */
     int                    stick_deadzone;   /* [input] stick_deadzone: how far an analog stick must be
-                                              * pushed, in percent of its travel, before it counts */
+                                              * pushed, in percent of its travel (0 = automatic) */
     char                   key_bind[5][24];  /* [input] key_up/_down/_left/_right/_fire: the player's own
                                               * keys, SDL scancode names, beside the built-in ones.
                                               * Empty = none (input_sdl.c) */

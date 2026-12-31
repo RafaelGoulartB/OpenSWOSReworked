@@ -32,6 +32,7 @@ extern int InputSDL_Init(void);
 extern void InputSDL_Shutdown(void);
 extern void InputSDL_PostFrame(void);
 extern void InputSDL_HandleEvent(const SDL_Event *event);
+extern int InputSDL_DrillDevice(SDL_JoystickID id);
 extern int InputSDL_AnyPadControls(RealisticInput *input);
 extern PlatformInitOptions *g_arcadeOpts;
 extern const char *g_arcadeIniPath;
@@ -383,6 +384,210 @@ static int receptionTests(void)
     return failures;
 }
 
+static void startEleven(int round)
+{
+    startDrill(1);
+    for (int t = 0; t < 2; t++) {
+        TeamGeneralInfo *team = teams[t];
+        team->playerNumber = 0;
+        team->tactics = (round + t) % 12;
+        for (int j = 0; j < 11; j++) {
+            Sprite *pl = team->spritesTable[j];
+            pl->sentAway = 0;
+            SetPlayerWithNoBallDestination(pl, team, 336, 449);
+            place(pl, pl->destX, pl->destY);
+        }
+    }
+    place(teams[round % 2]->spritesTable[7], 336, 449);
+    place(&_ballSprite, 336, 449);
+}
+
+static int movementTests(void)
+{
+    int failures = 0;
+    Sprite *b = &_ballSprite;
+    /* Open play with 22 active players. Run at the same shallow angle
+     * towards a loose ball and carrying it, at two different intensities. */
+    for (int carrying = 0; carrying < 2; carrying++) {
+        int slow = 0;
+        for (int fast = 0; fast < 2; fast++) {
+            startEleven(0);
+            teams[0]->playerNumber = 1;
+            Sprite *p = teams[0]->spritesTable[7];
+            place(b, carrying ? 339 : 380, 449);
+            teams[0]->controlledPlayer = p;
+            teams[0]->playerSwitchTimer = 50;
+            play(12, 0);
+            int x = p->x.raw, y = p->y.raw;
+            RealisticInput stick = {.x = 30000, .y = 6000, .travel = fast ? 1 : 0.3};
+            for (int i = 0; i < 32; i++) tickInput(MATCH_RIGHT, stick);
+            CHECK(teams[0]->controlledPlayer == p && (Realistic_Owner() == p) == carrying);
+            CHECK(p->x.raw > x && fabs((double)(p->y.raw - y) / (p->x.raw - x) - 0.2) < 0.0001);
+            printf("11v11 possession=%d at %.0f%%: %.3f, %.3f\n", carrying, stick.travel * 100,
+                   (p->x.raw - x) / 65536., (p->y.raw - y) / 65536.);
+            if (!fast) slow = p->x.raw - x;
+            else CHECK(p->x.raw - x > 2 * slow);
+        }
+    }
+
+    /* Change direction 90 degrees and measure the actual turning radius.
+     * A more agile player should shed forward momentum earlier. */
+    int overshoot[3];
+    for (int i = 0; i < 3; i++) {
+        startDrill(0);
+        Sprite *p = teams[0]->spritesTable[1];
+        squads[0].players[1].ballControl = i == 2 ? 7 : 2;
+        play(14, 0);
+        RealisticInput stick = {.x = 30000, .travel = i ? 1 : 0.2};
+        for (int f = 0; f < 32; f++) tickInput(MATCH_RIGHT, stick);
+        int x = p->x.raw, y = p->y.raw;
+        stick.x = 0;
+        stick.y = 30000;
+        for (int f = 0; f < 12; f++) tickInput(MATCH_DOWN, stick);
+        overshoot[i] = p->x.raw - x;
+        CHECK(p->y.raw > y && Realistic_Owner() == p);
+    }
+    CHECK(overshoot[0] < overshoot[2] && overshoot[2] < overshoot[1]);
+
+    startDrill(0);
+    Sprite *p = teams[0]->spritesTable[1];
+    play(14, 0);
+    RealisticInput walk = {.x = 8000, .travel = 0.1};
+    for (int i = 0; i < 3; i++) {
+        tickInput(MATCH_RIGHT, walk);
+        tickInput(MATCH_RIGHT, walk);
+        CHECK(!Realistic_Sprinting(p));
+        play(2, 0);
+    }
+    /* Digital diagonals and full stick travel have the same top speed. */
+    play(34, MATCH_DOWN | MATCH_RIGHT);
+    double diagonal = hypot(p->deltaX.raw, p->deltaY.raw);
+    play(30, MATCH_RIGHT);
+    CHECK(fabs(diagonal - p->deltaX.raw) < 2);
+    int forward = p->deltaX.raw;
+    play(2, MATCH_LEFT);
+    CHECK(p->deltaX.raw > 0 && p->deltaX.raw < forward && p->direction == 2);
+    play(24, MATCH_LEFT);
+    CHECK(p->deltaX.raw == -forward && p->direction == 6 && Realistic_Owner() == p);
+    play(24, 0);
+    CHECK(!p->deltaX.raw && !p->deltaY.raw && p->direction == 6 && !b->speed);
+    CHECK(b->x.raw < p->x.raw && Realistic_Owner() == p);
+
+    /* A sprint exposes the ball. Between touches it rolls under friction.
+     * A deflection, or running out of reach, ends the dribble. */
+    for (int deflect = 0; deflect <= 1; deflect++) {
+        startDrill(0);
+        play(14, 0);
+        RealisticInput sprint = {.x = 32767, .travel = 1, .trigger = 1};
+        for (int i = 0; i < 50; i++) tickInput(MATCH_RIGHT, sprint);
+        int speed = b->deltaX.raw;
+        int fresh = p->deltaX.raw;
+        tickInput(MATCH_RIGHT, sprint);
+        CHECK(b->deltaX.raw > 0 && b->deltaX.raw != speed && b->x.raw > p->x.raw + 5 * 65536);
+        for (int i = 0; i < 110; i++) tickInput(MATCH_RIGHT, sprint);
+        CHECK(Realistic_Owner() == p && p->deltaX.raw < fresh && p->deltaX.raw > forward);
+        if (deflect) b->destX = 80;
+        else b->x.raw = p->x.raw + 10 * 65536;
+        play(2, 0);
+        CHECK(!Realistic_Owner() && (deflect ? b->deltaX.raw < 0 : b->deltaX.raw > 0));
+    }
+    printf("Analog movement: %s\n", failures ? "FAIL" : "PASS");
+    return failures;
+}
+
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+/* Same angles, stick travel and physical trigger positions for virtual
+ * SDL devices and the Gamepad API fixture in tests/wasm_movement.cjs. */
+static void setStick(SDL_Joystick *pad, int degrees, int percent, int rt)
+{
+    double a = degrees * 3.141592653589793 / 180;
+    int x = (int)round(cos(a) * 32767 * percent / 100);
+    int y = (int)round(sin(a) * 32767 * percent / 100);
+#ifdef SWOS_WASM_BUILD
+    EM_ASM({ Module['testStick']($0, $1, $2); }, x, y, rt);
+#else
+    SDL_JoystickSetVirtualAxis(pad, 0, x);
+    SDL_JoystickSetVirtualAxis(pad, 1, y);
+    SDL_JoystickSetVirtualAxis(pad, 5, rt * 65535 / 100 - 32768);
+#endif
+    SDL_JoystickUpdate();
+}
+
+static int movementPad(SDL_Joystick *pad)
+{
+    int failures = 0;
+    static const int angles[] = {0, 10, 20, 25, 35, 45, 70, 103, 172, 207, 285, 359};
+    static const int effort[] = {0, 14, 15, 20, 30, 35, 50, 60, 85, 100};
+    Sprite *p = teams[0]->spritesTable[1], *b = &_ballSprite;
+    double full = 0, previous = 0, maxError = 0;
+    for (int n = 0; n < (int)(sizeof angles / sizeof *angles); n++) {
+        startDrill(0);
+        play(14, 0);
+        int x = p->x.raw, y = p->y.raw;
+        setStick(pad, angles[n], 100, 0);
+        for (int f = 0; f < 50; f++) {
+            RealisticInput input;
+            int bits = InputSDL_AnyPadControls(&input);
+            tickInput(bits, input);
+        }
+        double dx = (p->x.raw - x) / 65536., dy = (p->y.raw - y) / 65536.;
+        double distance = hypot(dx, dy);
+        if (!n) full = distance;
+        double a = angles[n] * 3.141592653589793 / 180;
+        double error = atan2(fabs(dy * cos(a) - dx * sin(a)), dx * cos(a) + dy * sin(a));
+        maxError = fmax(maxError, error * 180 / 3.141592653589793);
+        CHECK(Realistic_Owner() == p && full > 30 && fabs(distance - full) < 0.02);
+        CHECK(fabs(dx - full * cos(a)) < 0.02 && fabs(dy - full * sin(a)) < 0.02);
+        double bx = (b->x.raw - p->x.raw) / 65536., by = (b->y.raw - p->y.raw) / 65536.;
+        CHECK(bx * cos(a) + by * sin(a) > 4 && fabs(bx * sin(a) - by * cos(a)) < 0.02);
+    }
+    printf("Full travel: %.2f units, max heading error %.4f degrees\n", full, maxError);
+    CHECK(maxError < 0.01);
+
+    /* Run the same drill through the actual match registers on P2.
+     * This covers both the one-pad split and the second controller. */
+    extern uint16_t _twoPlayers;
+    _twoPlayers = 1;
+    int count = sizeof effort / sizeof *effort;
+    for (int n = 0; n < count + 4; n++) {
+        startDrill(0);
+        play(14, 0);
+        teams[0]->playerNumber = 2;
+        int x = p->x.raw;
+        int tilt = n < count ? effort[n] : 100;
+        int rt = n < count ? 0 : (n - count + 1) * 25;
+        setStick(pad, 0, tilt, rt);
+        for (int f = 0; f < 50; f++) {
+            MatchStep_AdvanceClock();
+            InputSDL_PostFrame();
+            simulateFrame();
+        }
+        double distance = (p->x.raw - x) / 65536.;
+        double lead = (b->x.raw - p->x.raw) / 65536.;
+        printf("Stick %3d%% RT %3d%%: %.2f units, ball %.2f ahead\n", tilt, rt, distance, lead);
+        CHECK(Realistic_Owner() == p && !p->deltaY.raw && Realistic_Sprinting(p) == !!rt);
+        CHECK(tilt <= 15 ? !distance : distance > previous);
+        if (tilt == 30) CHECK(lead > 2 && lead < 3);
+        if (tilt == 100 && !rt) CHECK(fabs(distance - full) < 0.02);
+        if (rt == 100) CHECK(lead > 5 && lead < 8);
+        previous = distance;
+    }
+    /* Holding only RT cannot move or rotate a resting player. */
+    startDrill(0);
+    play(14, 0);
+    int facing = p->direction;
+    setStick(pad, 245, 12, 100);
+    RealisticInput input;
+    int bits = InputSDL_AnyPadControls(&input);
+    CHECK(!bits && !input.x && !input.y && !input.travel && input.trigger == 1);
+    for (int f = 0; f < 12; f++) tickInput(bits, input);
+    CHECK(!p->deltaX.raw && !p->deltaY.raw && p->direction == facing && !Realistic_Sprinting(p));
+    setStick(pad, 0, 0, 0);
+    _twoPlayers = 0;
+    return failures;
+}
+#endif
+
 /* Exercise the game input path, including alternate-team polling. */
 static int selftest(void)
 {
@@ -650,21 +855,7 @@ static int selftest(void)
      * Stop before a restart would require the menus, commentary or artwork. */
     int frames = 0, releases = 0, regains = 0;
     for (int round = 0; round < 24; round++) {
-        startDrill(1);
-        for (int t = 0; t < 2; t++) {
-            TeamGeneralInfo *team = teams[t];
-            team->playerNumber = 0;
-            team->tactics = (round + t) % 12;
-            for (int j = 0; j < 11; j++) {
-                Sprite *pl = team->spritesTable[j];
-                pl->sentAway = 0;
-                SetPlayerWithNoBallDestination(pl, team, 336, 449);
-                place(pl, pl->destX, pl->destY);
-            }
-        }
-        Sprite *kick = teams[round % 2]->spritesTable[7];
-        place(kick, 336, 449);
-        place(&_ballSprite, 336, 449);
+        startEleven(round);
         int lastSide = 0;
         for (int i = 0; i < 1200; i++) {
             Sprite *before = Realistic_Owner();
@@ -712,6 +903,7 @@ static int selftest(void)
     }
 
     failures += receptionTests();
+    failures += movementTests();
 
 #if SDL_VERSION_ATLEAST(2, 0, 14) && !defined(SWOS_WASM_BUILD)
     /* Drive the real local match input path. The top team is P2, first
@@ -731,6 +923,7 @@ static int selftest(void)
         SDL_Joystick *j = SDL_JoystickFromInstanceID(SDL_JoystickGetDeviceInstanceID(devices[i]));
         CHECK(j);
         if (!j) break;
+        failures += movementPad(j);
         for (int shot = 0; shot < 2; shot++) {
             startDrill(0);
             play(10, 0);
@@ -759,12 +952,71 @@ static int selftest(void)
                 CHECK(_topTeamData.passInProgress && _ballSprite.deltaX.raw > 0 &&
                       fabs((double)_ballSprite.deltaY.raw / _ballSprite.deltaX.raw - y / 30000.) < 0.0001);
         }
+        setStick(j, 0, 0, 0);
+        if (i == 1) {
+            SDL_Joystick *first = SDL_JoystickFromInstanceID(SDL_JoystickGetDeviceInstanceID(devices[0]));
+            /* Simultaneous opposite input. Only the assigned pad's stick
+             * and trigger should reach P2, then stop on unplug. */
+            startDrill(0);
+            play(14, 0);
+            teams[0]->playerNumber = 2;
+            setStick(first, 180, 100, 100);
+            setStick(j, 20, 50, 0);
+            for (int f = 0; f < 24; f++) {
+                MatchStep_AdvanceClock();
+                InputSDL_PostFrame();
+                simulateFrame();
+            }
+            CHECK(p->deltaX.raw > 0 && p->deltaY.raw > 0 && !Realistic_Sprinting(p));
+            setStick(first, 0, 0, 0);
+            setStick(j, 0, 0, 75);
+            SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 1);
+            SDL_JoystickUpdate();
+            RealisticInput input;
+            CHECK(InputSDL_AnyPadControls(&input) == MATCH_RIGHT && !input.travel && input.trigger > 0.7);
+            e.jdevice.type = SDL_JOYDEVICEREMOVED;
+            e.jdevice.which = SDL_JoystickInstanceID(j);
+            CHECK(SDL_JoystickDetachVirtual(devices[i]) == 0);
+            devices[i] = -1;
+            InputSDL_HandleEvent(&e);
+            CHECK(!InputSDL_AnyPadControls(&input) && !input.trigger && !input.travel);
+            for (int f = 0; f < 16; f++) {
+                MatchStep_AdvanceClock();
+                InputSDL_PostFrame();
+                simulateFrame();
+            }
+            CHECK(!p->deltaX.raw && !p->deltaY.raw && !Realistic_Sprinting(p));
+        }
     }
     _twoPlayers = 0;
     InputSDL_Shutdown();
     for (int i = 1; i >= 0; i--)
         if (devices[i] >= 0) SDL_JoystickDetachVirtual(devices[i]);
+
+    /* Reuse the raw slot with a two-axis adapter and a digital hat. */
+    int adapter = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_UNKNOWN, 2, 2, 1);
+    CHECK(adapter >= 0);
+    if (adapter >= 0) {
+        SDL_Event e = {.jdevice = {.type = SDL_JOYDEVICEADDED, .which = adapter}};
+        InputSDL_HandleEvent(&e);
+        SDL_Joystick *j = SDL_JoystickFromInstanceID(SDL_JoystickGetDeviceInstanceID(adapter));
+        CHECK(j && SDL_JoystickSetVirtualHat(j, 0, SDL_HAT_LEFTUP) == 0);
+        SDL_JoystickUpdate();
+        RealisticInput input;
+        CHECK(InputSDL_AnyPadControls(&input) == (MATCH_LEFT | MATCH_UP));
+        CHECK(!input.travel && !input.trigger);
+        InputSDL_Shutdown();
+        SDL_JoystickDetachVirtual(adapter);
+    }
     SDL_Quit();
+#elif defined(SWOS_WASM_BUILD)
+    if (EM_ASM_INT({ return !!Module['testStick']; })) {
+        CHECK(SDL_Init(SDL_INIT_GAMECONTROLLER) == 0);
+        InputSDL_Init();
+        failures += movementPad(NULL);
+        InputSDL_Shutdown();
+        SDL_Quit();
+    }
 #endif
 
     Gameplay_SetStyle(GAMEPLAY_AMIGA);
@@ -924,7 +1176,7 @@ static void drawDrill(int pressure, int count, int best, const char *status, int
     text(350 - Micro_Width(label), 11, label, White);
     if (paused) drawPassSettings(passSetting);
     if (hasPad) {
-        text(10, 259, "CONTROLE OK     A   SEGURE E SOLTE PARA PASSAR     B   CHUTE     2 TOQUES   ARRANCAR", White);
+        text(10, 259, "A   SEGURE E SOLTE PARA PASSAR    B   CHUTE    RT OU 2 TOQUES   ARRANCAR", White);
         text(10, 271, "Y   MARCACAO      X   REINICIAR      START   PAUSA E AJUSTES DE PASSE", Mint);
     } else {
         text(10, 259, "SETAS OU WASD    2 TOQUES   ARRANCAR    ESPACO   SEGURE E SOLTE PARA PASSAR    X   CHUTE", White);
@@ -988,9 +1240,10 @@ static void drill(void)
                 continue;
             }
             SDL_Keycode k;
-            if (e.type == SDL_CONTROLLERBUTTONDOWN)
+            if (e.type == SDL_CONTROLLERBUTTONDOWN && InputSDL_DrillDevice(e.cbutton.which))
                 k = drillButton(e.cbutton.button);
-            else if (e.type == SDL_JOYBUTTONDOWN && !SDL_GameControllerFromInstanceID(e.jbutton.which))
+            else if (e.type == SDL_JOYBUTTONDOWN && InputSDL_DrillDevice(e.jbutton.which) &&
+                     !SDL_GameControllerFromInstanceID(e.jbutton.which))
                 k = drillButton(e.jbutton.button == 9 ? SDL_CONTROLLER_BUTTON_START : e.jbutton.button);
             else if (e.type == SDL_KEYDOWN && !e.key.repeat)
                 k = e.key.keysym.sym;
@@ -1043,10 +1296,13 @@ static void drill(void)
         if (lastPad >= 0 && !hasPad && !ready && !ended) paused = 1;
         int pressed = pad > 0 ? pad & ~(lastPad > 0 ? lastPad : 0) : 0;
         if (paused) adjustPassSettings(&passSetting, pressed);
+        /* A latched analog direction becomes a full digital step if the
+         * stick returns to neutral before the next team poll. */
         if (paused || ended) pending = pendingShot = 0;
+        else if (input.travel) pending |= pressed & MATCH_FIRE;
         else pending |= pressed;
         lastPad = pad;
-        if (pending || pendingShot) ready = 0;
+        if (pending || pendingShot || input.travel) ready = 0;
         if (!paused && !ended && !ready) {
             input.shot |= pendingShot;
             tickInput(controls() | pending | (hasPad ? pad : 0), input);

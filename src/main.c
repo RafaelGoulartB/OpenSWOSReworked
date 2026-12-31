@@ -882,7 +882,7 @@ int main(int argc, char **argv)
     opts.pass_assist = REAL_PASS_DEFAULT;
     opts.pass_power = REAL_PASS_POWER_DEFAULT;
     opts.pass_line = 1;
-    opts.stick_deadzone = 25;     /* percent: about what the old per-axis threshold was */
+    opts.stick_deadzone = 0;      /* automatic: 25%, 15% in offline REALISTIC play */
     opts.latch_presses = 1;       /* a short fire press is never lost between two reads */
     /* SWOS 2020's CONTROLS MENU, menu look and MULTIPLAYER SETTINGS (agent A): as before them */
     opts.auto_detect_pads = 1;

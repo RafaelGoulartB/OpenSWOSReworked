@@ -25,6 +25,7 @@
 
 #include "platform_sdl.h"
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -479,6 +480,7 @@ static SDL_Joystick       *s_dev_raw[INPUTSDL_MAX_DEVICES];  /* one of gc[i] / r
 static SDL_JoystickID      s_dev_id[INPUTSDL_MAX_DEVICES];   /* for matching DEVICEREMOVED */
 static int                 s_player_dev[INPUTSDL_NUM_PADS] = { -1, -1 };
 static int                 s_shotPad[INPUTSDL_MAX_DEVICES];
+static int                 s_signedTrigger[INPUTSDL_MAX_DEVICES];
 static int                 s_intro_claim;                     /* the intro is on screen */
 static int                 s_frames;                          /* PostFrame calls, for the test knobs */
 
@@ -836,9 +838,9 @@ void InputSDL_FormatPadConfig(char *out, int cap)
 /* The stick, its cut-offs applied: each half of each axis scaled so that its own cut-off
  * lands on [input] stick_deadzone's radius, then the eight-way reading below as ever. All
  * four at 0 (or at the dead zone itself) is the reading before cut-offs existed. */
-static void stick_directions(int32_t ax, int32_t ay, RealisticInput *input,
-                             int *_up, int *_down, int *left, int *right);
-static int32_t s_stickDeadzone;
+static void stick_directions(int32_t ax, int32_t ay, int *_up, int *_down, int *left, int *right);
+static int32_t s_stickDeadzone = 8192; /* of 32768: 25% */
+static int32_t s_realisticDeadzone = 32768 * 15 / 100;
 
 /* STICK on a stick's values (32-bit: -(-32768) does not fit a Sint16). */
 static void stick_turn(const PadConfig *c, int32_t *ax, int32_t *ay)
@@ -874,14 +876,32 @@ static void stick_directions_cut(const PadConfig *c, int32_t ax, int32_t ay, Rea
                                  int *_up, int *_down, int *left, int *right)
 {
     stick_turn(c, &ax, &ay);
-    if (c) {
+    int32_t x = ax, y = ay;
+    /* A pad calibrated against the original radius keeps its aim, even
+     * when only one half-axis has a custom cut-off. */
+    int calibrated = c && (c->cut[0] || c->cut[1] || c->cut[2] || c->cut[3]);
+    int radius = input && !calibrated ? s_realisticDeadzone : s_stickDeadzone;
+    if (calibrated) {
         const int k = ax >= 0 ? 0 : 1, l = ay >= 0 ? 2 : 3;
         if (c->cut[k])
-            ax = (int32_t)((int64_t)ax * s_stickDeadzone / (32768 * c->cut[k] / 100));
+            ax = (int32_t)((int64_t)ax * radius / (32768 * c->cut[k] / 100));
         if (c->cut[l])
-            ay = (int32_t)((int64_t)ay * s_stickDeadzone / (32768 * c->cut[l] / 100));
+            ay = (int32_t)((int64_t)ay * radius / (32768 * c->cut[l] / 100));
     }
-    stick_directions(ax, ay, input, _up, _down, left, right);
+    int64_t length2 = (int64_t)ax * ax + (int64_t)ay * ay;
+    if (length2 < (int64_t)radius * radius) return;
+    if (input) {
+        /* The calibrated vector also aims passes and first touches. Remap
+         * only the distance from the dead zone to the physical outer rim:
+         * a large cut-off must not make full speed unreachable. */
+        double length = hypot(x, y);
+        double edge = length * radius / sqrt((double)length2);
+        if (length <= edge + 1) return;
+        input->x = ax;
+        input->y = ay;
+        input->travel = fmin(1, (length - edge) / (32767 - edge));
+    }
+    stick_directions(ax, ay, _up, _down, left, right);
 }
 
 /* A shoulder button or a stick click (SWOS 2020's processEvent list): with DISABLE SHOULDER
@@ -1350,6 +1370,78 @@ static void pad_key_button(int entry, SDL_JoystickID which, int down, uint32_t n
     }
 }
 
+#ifdef SWOS_WASM_BUILD
+/* SDL2's web port maps RT as a digital button. Read its value and the
+ * stick together, from the browser pad belonging to this SDL slot. Keep
+ * the binding when a second pad with an identical name is unplugged. */
+EM_JS(int, web_pad_bits, (const char *idPtr, int slot, int instance, int32_t *axes), {
+    const bindings = Module.swosPads || (Module.swosPads = []);
+    const id = UTF8ToString(idPtr);
+    let pads;
+    try { pads = navigator.getGamepads && navigator.getGamepads(); }
+    catch (err) { return -2; }
+    if (!pads) return -2;
+    for (let i = 0; i < pads.length; i++) {
+        const p = pads[i];
+        if (!p || !p.connected || p.id.trim().replace(/ +/g, ' ') !== id) continue;
+        let seen = bindings[slot];
+        if (!seen || seen.instance !== instance) {
+            if (bindings.some(other => other && other.index === i)) continue;
+            seen = bindings[slot] = {instance, index: i};
+        }
+        if (seen.index !== i) continue;
+        const standard = p.mapping === 'standard';
+        if (axes) {
+            const rt = p.buttons[7];
+            if (rt && rt.value > 0 && rt.value < 1) seen.analogRT = true;
+            if (rt && (standard || seen.analogRT || p.buttons.length >= 16))
+                HEAP32[(axes >> 2) + 2] = Math.round(rt.value * 32767);
+        }
+        if (standard && !axes) return -1;
+        let bits = 0;
+        if (!standard && !seen.logged) {
+            seen.logged = 1;
+            console.log('[input] web pad "' + p.id + '": mapping "' + p.mapping + '", ' + p.axes.length +
+                        ' axes, ' + p.buttons.length + ' buttons: read from the Gamepad API');
+        }
+        for (let a = 0; a < p.axes.length; a++) {
+            const v = p.axes[a];
+            if (standard && a >= 2) break;
+            if (v > 1.05) { seen[a] = 1; continue; }        /* a hat at rest */
+            if (seen[a]) {                                   /* a hat: eight steps of 2/7 */
+                const step = Math.round((v + 1) * 3.5);
+                if (step < 0 || step > 7) continue;
+                const dirs = [1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4];
+                bits |= dirs[step];
+            } else if (a < 2) {                              /* the stick */
+                if (axes) HEAP32[(axes >> 2) + a] = Math.round(v * 32767);
+                else if (v < -0.5) bits |= a ? 1 : 4;
+                else if (v > 0.5) bits |= a ? 2 : 8;
+            } else if (axes && a === 5) {
+                HEAP32[(axes >> 2) + 3] = Math.round(v * 32767);
+            }
+        }
+        if (axes) return bits; /* POV only. C applies radial calibration. */
+        for (let b = 0; b < p.buttons.length; b++)
+            if (p.buttons[b] && p.buttons[b].pressed) { bits |= 16; break; }
+        return bits;
+    }
+    return bindings[slot] ? -3 : -2; /* disconnected vs unknown SDL name */
+});
+#endif
+
+static int assign_open_pad(int d)
+{
+    SDL_Joystick *j = dev_joystick(d);
+    s_dev_id[d] = SDL_JoystickInstanceID(j);
+    s_signedTrigger[d] = s_shotPad[d] = 0;
+#ifdef SWOS_WASM_BUILD
+    const char *name = SDL_JoystickName(j);
+    if (name) web_pad_bits(name, d, s_dev_id[d], NULL);
+#endif
+    return dev_assign(d);
+}
+
 /* Open a device and give it a player if one is free. Returns the player (0 or 1),
  * -1 if it is open but waiting for a player, -2 if it could not be opened. */
 static int pad_open_into_first_empty(int joystick_index)
@@ -1361,7 +1453,6 @@ static int pad_open_into_first_empty(int joystick_index)
                 if (p) {
                     static int announced;
                     s_dev_gc[i] = p;
-                    s_dev_id[i] = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(p));
                     /* Print the in-match button map once. On a console there
                      * is no manual to check and no keyboard to fall back on,
                      * so the log is where you find out what the pad does. */
@@ -1377,7 +1468,7 @@ static int pad_open_into_first_empty(int joystick_index)
                                         (SDL_GameControllerButton)k_padKeys[k].button),
                                     k_padKeys[k].what);
                     }
-                    return dev_assign(i);
+                    return assign_open_pad(i);
                 }
             } else {
                 /* No GameController mapping — open as a raw joystick.
@@ -1386,8 +1477,7 @@ static int pad_open_into_first_empty(int joystick_index)
                 SDL_Joystick *j = SDL_JoystickOpen(joystick_index);
                 if (j) {
                     s_dev_raw[i] = j;
-                    s_dev_id[i] = SDL_JoystickInstanceID(j);
-                    return dev_assign(i);
+                    return assign_open_pad(i);
                 }
             }
             return -2;
@@ -1525,6 +1615,9 @@ int InputSDL_Init(void)
 
 void InputSDL_Shutdown(void)
 {
+#ifdef SWOS_WASM_BUILD
+    EM_ASM({ Module.swosPads = []; });
+#endif
     for (int i = 0; i < INPUTSDL_MAX_DEVICES; ++i) {
         if (s_dev_gc[i]) {
             SDL_GameControllerClose(s_dev_gc[i]);
@@ -1878,6 +1971,9 @@ void InputSDL_HandleEvent(const SDL_Event *e)
     case SDL_JOYDEVICEREMOVED: {
         int d = dev_find_instance(e->jdevice.which);
         if (d >= 0) {
+#ifdef SWOS_WASM_BUILD
+            EM_ASM({ if (Module.swosPads) delete Module.swosPads[$0]; }, d);
+#endif
             if (s_dev_gc[d]) {
                 SDL_GameControllerClose(s_dev_gc[d]);
                 s_dev_gc[d] = NULL;
@@ -1915,83 +2011,41 @@ void InputSDL_HandleEvent(const SDL_Event *e)
  * It used to be one threshold an axis (24% each), which made a diagonal of anything
  * more than 14 degrees off straight at full push: 62 degrees of every quarter turn
  * against 28 for a straight line, so a quick left-then-up read as up-left. */
-static int32_t s_stickDeadzone = 8192;      /* of 32768: 25% */
 
 void InputSDL_SetStickDeadzone(int percent)
 {
+    int automatic = percent == 0;
+    if (automatic) percent = 25;
     if (percent < 5)  percent = 5;
     if (percent > 90) percent = 90;
     s_stickDeadzone = 32768 * percent / 100;
+    s_realisticDeadzone = automatic ? 32768 * 15 / 100 : s_stickDeadzone;
 }
 
-static void stick_directions(int32_t ax, int32_t ay, RealisticInput *input,
-                             int *_up, int *_down, int *left, int *right)
+static void stick_directions(int32_t ax, int32_t ay, int *_up, int *_down, int *left, int *right)
 {
     const int64_t mx = ax < 0 ? -(int64_t)ax : ax, my = ay < 0 ? -(int64_t)ay : ay;
     int horizontal, vertical;
 
-    if (mx * mx + my * my < (int64_t)s_stickDeadzone * s_stickDeadzone)
-        return;
-    if (input) {
-        input->x = ax;
-        input->y = ay;
-    }
-    if (!_up) return; /* generic web pads already supplied movement bits */
     horizontal = mx * 10000 > my * 4142;     /* not within 22.5 degrees of straight up/down */
     vertical   = my * 10000 > mx * 4142;     /* not within 22.5 degrees of straight left/right */
     if (horizontal) { if (ax < 0) *left = 1; else *right = 1; }
     if (vertical)   { if (ay < 0) *_up  = 1; else *_down = 1; }
 }
 
-#ifdef SWOS_WASM_BUILD
-/* The web: a pad the browser does not map as a "standard" gamepad, read from the Gamepad API
- * itself. SDL's web port gives every pad its default Standard Gamepad mapping (directions on
- * axes 0/1 and buttons 12-15, fire on 0/1) and has no hats; a retro stick or a converter is
- * rarely standard, and Chrome on a Mac gives its POV hat as one more AXIS -- resting at 3.29, the
- * eight directions -1 .. 1 in steps of 2/7 -- which nothing read: the directions did not
- * register (tester report, 2026-11-08: two Macs, Chrome and Firefox, a USB stick and a Zipstick
- * on a converter, both fine on the desktop build). So for such a pad: axes 0/1 as a stick, any
- * axis seen resting above 1 as a hat, any button as fire -- the desktop's raw path. Bits: 1 up,
- * 2 down, 4 left, 8 right, 16 fire; -1 a standard pad (SDL's mapping is right), -2 not found. */
-EM_JS(int, web_pad_bits, (const char *idPtr, int nth, int32_t *axes), {
-    const id = UTF8ToString(idPtr);
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const hats = (Module.swosHatAxes = Module.swosHatAxes || {});
-    let k = 0;
-    for (let i = 0; i < pads.length; i++) {
-        const p = pads[i];
-        /* (SDL's name for it: the id trimmed, its spaces single -- SDL_CreateJoystickName) */
-        if (!p || !p.connected || p.id.trim().replace(/ +/g, ' ') !== id || k++ !== nth) continue;
-        if (p.mapping === 'standard') return -1;
-        let bits = 0;
-        const key = p.index + ':' + p.id;
-        const seen = (hats[key] = hats[key] || {});
-        if (!seen.logged) {
-            seen.logged = 1;
-            console.log('[input] web pad "' + p.id + '": mapping "' + p.mapping + '", ' + p.axes.length +
-                        ' axes, ' + p.buttons.length + ' buttons: read from the Gamepad API');
-        }
-        for (let a = 0; a < p.axes.length; a++) {
-            const v = p.axes[a];
-            if (v > 1.05) { seen[a] = 1; continue; }        /* a hat at rest */
-            if (seen[a]) {                                   /* a hat: eight steps of 2/7 */
-                const step = Math.round((v + 1) * 3.5);
-                if (step < 0 || step > 7) continue;
-                const dirs = [1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4];
-                bits |= dirs[step];
-            } else if (a < 2) {                              /* the stick */
-                if (axes) HEAP32[(axes >> 2) + a] = Math.round(v * 32767);
-                if (v < -0.5) bits |= a ? 1 : 4;
-                if (v > 0.5) bits |= a ? 2 : 8;
-            }
-        }
-        for (let b = 0; b < p.buttons.length; b++)
-            if (p.buttons[b] && p.buttons[b].pressed) { bits |= 16; break; }
-        return bits;
-    }
-    return -2;
-});
-#endif
+/* A common unmapped six-axis pad exposes RT on axis 5. Some rest
+ * at zero, others at -32768. Never infer half pressure from idle zero. */
+static double trigger_pressure(int value)
+{
+    const int rest = 1638; /* 5% */
+    return value <= rest ? 0 : fmin(1, (value - rest) / (32767. - rest));
+}
+
+static double raw_trigger(int d, int value)
+{
+    if (value < -30000) s_signedTrigger[d] = 1;
+    return trigger_pressure(s_signedTrigger[d] ? (value + 32768) / 2 : value);
+}
 
 /* Read directional + fire state from a single pad slot. `skip` (may be
  * NULL) is set when the conventional "second button" (B on mapped pads,
@@ -2013,26 +2067,22 @@ static void read_device_state(int d,
     if (input) input->shot = s_shotPad[d] || dev_button(d, cfgFire == 1 ? 0 : 1);
 
 #ifdef SWOS_WASM_BUILD
-    {   /* (a pad the browser does not map as standard: read as the desktop reads a raw one) */
-        /* (the JOYSTICK's name, the browser's id: a controller's is "Standard Gamepad" for all) */
-        SDL_Joystick *j = pad ? SDL_GameControllerGetJoystick(pad) : raw;
+    {
+        SDL_Joystick *j = dev_joystick(d);
         const char *nm = j ? SDL_JoystickName(j) : NULL;
-        int nth = 0, bits;
-        for (int e = 0; e < d && nm; e++) {
-            SDL_Joystick *je = s_dev_gc[e] ? SDL_GameControllerGetJoystick(s_dev_gc[e]) : s_dev_raw[e];
-            const char *ne = je ? SDL_JoystickName(je) : NULL;
-            if (ne && strcmp(ne, nm) == 0)
-                nth++;
+        int32_t axes[4] = {0, 0, 0, -32769}; /* left X/Y, RT button, optional raw axis */
+        int bits = nm ? web_pad_bits(nm, d, s_dev_id[d], input ? axes : NULL) : -2;
+        if (input && bits == -3) {
+            *input = (RealisticInput){0};
+            return;
         }
-        int32_t axes[2] = {0};
-        bits = nm ? web_pad_bits(nm, nth, input ? axes : NULL) : -2;
         if (bits >= 0) {
-            dirs_turn_or(cfg, (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
-                         _up, _down, left, right);
+            dirs_turn_or(cfg, bits & 1, bits & 2, bits & 4, bits & 8, _up, _down, left, right);
             if (input) {
-                /* Keep the adapter's old movement thresholds. A POV hat
-                 * is digital and must never turn into an analog axis. */
-                stick_directions_cut(cfg, axes[0], axes[1], input, NULL, NULL, NULL, NULL);
+                stick_directions_cut(cfg, axes[0], axes[1], input, _up, _down, left, right);
+                input->trigger = trigger_pressure(axes[2]);
+                if (axes[3] >= -32768)
+                    input->trigger = fmax(input->trigger, raw_trigger(d, axes[3]));
                 if (dev_button(d, cfgFire >= 0 ? cfgFire : 0) || input->shot) *_fire = 1;
                 if (pad)
                     dirs_turn_or(cfg, dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_UP),
@@ -2046,6 +2096,7 @@ static void read_device_state(int d,
 #endif
 
     if (pad) {
+        if (input) input->trigger = trigger_pressure(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
         Sint16 ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
         Sint16 ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
         stick_directions_cut(cfg, ax, ay, input, _up, _down, left, right);
@@ -2074,6 +2125,7 @@ static void read_device_state(int d,
         int naxes  = SDL_JoystickNumAxes(raw);
         int nbtns  = SDL_JoystickNumButtons(raw);
         int nhats  = SDL_JoystickNumHats(raw);
+        if (input && naxes >= 6) input->trigger = raw_trigger(d, SDL_JoystickGetAxis(raw, 5));
         if (naxes >= 2) {
             Sint16 ax = SDL_JoystickGetAxis(raw, 0);
             Sint16 ay = SDL_JoystickGetAxis(raw, 1);
@@ -2104,6 +2156,12 @@ static int control_bits(int up, int down, int left, int right, int fire)
            (right ? MATCH_RIGHT : 0) | (fire ? MATCH_FIRE : 0);
 }
 
+/* An explicit P1 choice in the drill also applies to button events. */
+int InputSDL_DrillDevice(SDL_JoystickID id)
+{
+    return pref_auto(0) || (s_player_dev[0] >= 0 && s_dev_id[s_player_dev[0]] == id);
+}
+
 /* Read one active device, including its axes. Prefer the pad actually
  * pressing a button over another held stick. -1 means no pad. */
 int InputSDL_AnyPadControls(RealisticInput *input)
@@ -2115,13 +2173,14 @@ int InputSDL_AnyPadControls(RealisticInput *input)
     for (int d = 0; d < INPUTSDL_MAX_DEVICES; d++) {
         /* A different stick can't take over on the release frame. */
         if (!dev_open(d) || (held >= 0 && held != d)) continue;
+        if (!InputSDL_DrillDevice(s_dev_id[d])) continue;
         RealisticInput sample = {0};
         int up = 0, down = 0, left = 0, right = 0, fire = 0;
         read_device_state(d, &up, &down, &left, &right, &fire, NULL, &sample);
         /* The drill reserves X/Y/Start for its own commands. */
         sample.shot = dev_button(d, 1);
         fire = dev_button(d, 0) || sample.shot;
-        if (!fire && (state > 0 || input->x || input->y)) continue;
+        if (!fire && (state > 0 || (input->trigger && !(up || down || left || right)))) continue;
         state = control_bits(up, down, left, right, fire);
         *input = sample;
         if (fire || held == d) {
@@ -2541,6 +2600,29 @@ int InputSDL_SelfTest(void)
         dirs_turn_or(&c, 1, 0, 0, 0, &up, &down, &left, &right);
         EXPECT(right && !left && !up && !down, "SWAP+L/R: the d-pad's up the same: RIGHT");
         InputSDL_ParsePadConfig("");
+    }
+    {
+        int up = 0, down = 0, left = 0, right = 0;
+        RealisticInput stick = {0};
+        InputSDL_SetStickDeadzone(0);
+        stick_directions_cut(NULL, 4800, 3600, NULL, &up, &down, &left, &right);
+        EXPECT(!down && !right, "classic diagonal inside 25% is neutral");
+        stick_directions_cut(NULL, 4800, 3600, &stick, &up, &down, &left, &right);
+        EXPECT(down && right && stick.travel > 0 && stick.travel < 0.05, "REALISTIC uses a radial 15% default");
+        InputSDL_SetStickDeadzone(25);
+        stick = (RealisticInput){0};
+        stick_directions_cut(NULL, 7000, 0, &stick, &up, &down, &left, &right);
+        EXPECT(!stick.x && !stick.travel, "an explicit 25% calibration overrides automatic");
+        InputSDL_SetStickDeadzone(0);
+        PadConfig cfg = {.cut = {50, 0, 0, 0}};
+        stick_directions_cut(&cfg, 15000, 0, &stick, &up, &down, &left, &right);
+        EXPECT(!stick.travel, "a calibrated half-axis rejects drift");
+        stick_directions_cut(&cfg, 32767, 0, &stick, &up, &down, &left, &right);
+        EXPECT(stick.travel == 1, "a raised cut-off still allows full travel");
+        stick_directions_cut(&cfg, 24000, -6000, &stick, &up, &down, &left, &right);
+        EXPECT(stick.x == 12000 && stick.y == -6000, "calibration preserves the original aim ratio");
+        EXPECT(!trigger_pressure(1200) && !raw_trigger(0, 0), "trigger noise and idle zero are neutral");
+        EXPECT(raw_trigger(0, 16384) > 0.45 && raw_trigger(0, 16384) < 0.5, "zero-based raw RT");
     }
     /* ESC PRESSING TO QUIT: 1 leaves at once, 3 on the third press within two seconds. */
     {
