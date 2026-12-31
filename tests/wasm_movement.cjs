@@ -19,14 +19,14 @@ for (const page of ['training', 'match']) {
         id: 'Movement fixture', index: 0, connected: true, timestamp: 1,
         mapping: standard ? 'standard' : '',
         axes: standard ? [0, 0, 0, 0] : axisRT ? [0, 0, 0, 0, -1, -1] : [0, 0, 0, 0, 0, 3.29],
-        buttons: Array.from({ length: axisRT ? 2 : 17 }, () => ({ value: 0, pressed: false })),
+        buttons: Array.from({ length: axisRT ? 6 : 17 }, () => ({ value: 0, pressed: false })),
       };
       // Also cover two identically named controllers, with P1 idle and
       // the active pad on P2 after a hole in the browser's device list.
       const pads = standard ? [structuredClone(pad), null, pad] : [pad];
       pad.index = pads.length - 1;
       const log = [];
-      let samples = 0;
+      let samples = 0, defenseSamples = 0;
       const { promise, resolve, reject } = Promise.withResolvers();
       const Module = {
         get arguments() { return ['--realistic-selftest']; }, set arguments(_) {},
@@ -37,6 +37,16 @@ for (const page of ['training', 'match']) {
           pad.axes[1] = y / 32767;
           if (axisRT) pad.axes[5] = rt / 50 - 1;
           else pad.buttons[7] = { value: rt / 100, pressed: rt >= 50 };
+          pad.timestamp++;
+        },
+        testDefense(button, lt, rx, ry) {
+          defenseSamples++;
+          for (let i = 0; i < 6; i++)
+            pad.buttons[i] = { value: +(button === i), pressed: button === i };
+          pad.axes[2] = rx / 32767;
+          pad.axes[3] = ry / 32767;
+          if (axisRT) pad.axes[4] = lt ? 1 : -1;
+          else pad.buttons[6] = { value: lt, pressed: !!lt };
           pad.timestamp++;
         },
         print(line) {
@@ -61,6 +71,7 @@ for (const page of ['training', 'match']) {
       runInNewContext(script, env, { filename: page + '.js', displayErrors: false });
       const result = await promise;
       assert.ok(samples > 0, 'engine must poll the simulated device');
+      assert.ok(defenseSamples > 0, 'defensive controls must reach the simulated device');
       assert.equal(result, 'REALISTIC PASS (0 failures)', log.join('\n'));
     });
   }

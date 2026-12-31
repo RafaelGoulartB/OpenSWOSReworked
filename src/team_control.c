@@ -193,6 +193,10 @@ void UpdateControlledPlayer(TeamGeneralInfo *team) {
             return;
     }
 
+    if (Realistic_Live() && team->ballOutOfPlay && Realistic_Defending(team->playerNumber)) {
+        nearest = Realistic_Defender(team);
+        if (!nearest) team->controlledPlayer = NULL;
+    }
     if (nearest == (Sprite *)0)
         return;
 

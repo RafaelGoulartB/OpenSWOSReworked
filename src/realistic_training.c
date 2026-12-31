@@ -33,6 +33,8 @@ extern void InputSDL_Shutdown(void);
 extern void InputSDL_PostFrame(void);
 extern void InputSDL_HandleEvent(const SDL_Event *event);
 extern int InputSDL_DrillDevice(SDL_JoystickID id);
+extern int InputSDL_DrillButton(SDL_JoystickID id, int button);
+extern void InputSDL_RealisticKeys(RealisticInput *input, int player);
 extern int InputSDL_AnyPadControls(RealisticInput *input);
 extern PlatformInitOptions *g_arcadeOpts;
 extern const char *g_arcadeIniPath;
@@ -402,6 +404,272 @@ static void startEleven(int round)
     place(&_ballSprite, 336, 449);
 }
 
+/* Pin the attacker and ball after a genuine reception. The defender is
+ * on the exposed side, facing left. The next poll belongs to him. */
+static Sprite *duel(int gap)
+{
+    startDrill(1);
+    Sprite *q = teams[1]->spritesTable[1], *p = teams[0]->spritesTable[1];
+    place(q, 300, 449);
+    q->direction = 2;
+    place(&_ballSprite, 303, 449);
+    place(p, 331, 449);
+    play(2, 0);
+    teams[1]->resetControls = 1;
+    place(p, 303 + gap, 449);
+    p->direction = 6;
+    return p;
+}
+
+static int defenseTests(void)
+{
+    int failures = 0;
+    TeamGeneralInfo *blue = teams[0], *red = teams[1];
+    Sprite *q = red->spritesTable[1], *a = blue->spritesTable[2], *c = blue->spritesTable[3];
+    Sprite *b = &_ballSprite;
+    Sprite *p = duel(5);
+    play(12, MATCH_LEFT);
+    CHECK(Realistic_Owner() == q && p->playerState == PL_NORMAL);
+    for (int gap = 6; gap <= 8; gap++) {
+        p = duel(gap);
+        int x = b->x.raw;
+        tick(MATCH_FIRE);
+        CHECK(Realistic_Owner() == p && p->playerState == PL_NORMAL && abs(b->x.raw - x) < 2 * 65536);
+        play(6, MATCH_FIRE);
+        play(4, 0);
+        CHECK(Realistic_Owner() == p && !blue->shooting && !blue->passInProgress && !hasPassLine());
+        p = duel(gap);
+        tickInput(MATCH_FIRE | MATCH_LEFT, (RealisticInput){.shot = 1});
+        CHECK(p->playerState == PL_TACKLING && !Realistic_Owner() && b->speed > 0 && b->deltaX.raw < 0);
+    }
+
+    /* Timing, shielding, orientation, skill and running across the ball. */
+    p = duel(11);
+    tick(MATCH_FIRE);
+    place(p, 308, 449);
+    tick(0);
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == q && p->playerState == PL_NORMAL);
+    play(17, 0);
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == p);
+    p = duel(7);
+    place(b, 301, 449);
+    place(p, 293, 449);
+    p->direction = 2;
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == q);
+    p = duel(5);
+    p->direction = 2;
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == q);
+    p = duel(8);
+    squads[0].players[1].tackling = 0;
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == q);
+    p = duel(7);
+    p->deltaY.raw = 65536;
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == q);
+
+    /* Actual MovePlayers steps, including the off-poll press, stick
+     * reversal and deceleration. The sprite can still face due left. */
+    for (int angle = 10; angle <= 70; angle += 15) {
+        p = duel(43);
+        double rad = angle * 3.141592653589793 / 180;
+        int x = p->x.raw, y = p->y.raw;
+        tick(0);
+        tickInput(MATCH_FIRE | MATCH_LEFT, (RealisticInput){.shot = 1, .x = -round(30000 * cos(rad)),
+                                                          .y = round(30000 * sin(rad))});
+        tick(MATCH_RIGHT);
+        CHECK(p->playerState == PL_TACKLING);
+        play(3, MATCH_RIGHT);
+        double dx = x - p->x.raw, dy = p->y.raw - y;
+        CHECK(hypot(dx, dy) > 8 * 65536 && fabs(atan2(dy, dx) - rad) < 0.0001);
+    }
+
+    /* A glancing slide retains its heading through the ball, then
+     * commits the tackler to the usual period on the ground. */
+    p = duel(7);
+    tickInput(MATCH_LEFT | MATCH_FIRE, (RealisticInput){.shot = 1, .x = -30000, .y = 10000});
+    CHECK(b->deltaX.raw < 0 && abs(b->deltaX.raw + 3 * b->deltaY.raw) <= 2);
+    CHECK(p->deltaX.raw < 0 && abs(p->deltaX.raw + 3 * p->deltaY.raw) <= 2);
+    play(4, 0);
+    CHECK(p->playerState == PL_TACKLING && blue->controlledPlayer != p);
+    play(100, 0);
+    CHECK(p->playerState == PL_NORMAL);
+
+    /* A queued edge is forgotten on pause, including a button that
+     * stays down. A fresh press after release works immediately. */
+    p = duel(7);
+    tick(0);
+    tickInput(MATCH_FIRE, (RealisticInput){.shot = 1, .change = 1});
+    Realistic_CancelInput(1);
+    tickInput(MATCH_FIRE, (RealisticInput){.shot = 1, .change = 1});
+    CHECK(blue->controlledPlayer == p && p->playerState == PL_NORMAL);
+    tick(0);
+    tick(MATCH_FIRE);
+    CHECK(Realistic_Owner() == p);
+
+    /* Keep original aerial actions and intercept an opponent's pass
+     * on the ground without either face button. */
+    for (int shot = 0; shot <= 1; shot++) {
+        p = incoming(0, 0, -18, 0, 1024);
+        _lastTeamPlayed = red;
+        b->z.s.i = 14;
+        tickInput(MATCH_FIRE | MATCH_LEFT, (RealisticInput){.shot = shot});
+        CHECK(p->playerState == PL_JUMP_HEADING);
+    }
+    p = incoming(0, 0, -10, 0, 1024);
+    _lastTeamPlayed = red;
+    play(6, 0);
+    CHECK(Realistic_Owner() == p && !blue->shooting && !blue->passInProgress);
+
+    double slow = 0;
+    for (int fast = 0; fast <= 1; fast++) {
+        p = duel(28);
+        RealisticInput contain = {.contain = 1, .trigger = fast};
+        p->direction = 2;
+        tickInput(0, contain);
+        CHECK(!p->deltaX.raw && !p->deltaY.raw && p->direction == 6);
+        for (int i = 0; i < 26; i++) tickInput(MATCH_RIGHT, contain);
+        CHECK(p->direction == 6 && p->deltaX.raw > 0 && !p->deltaY.raw);
+        if (!fast) slow = p->deltaX.raw;
+        else CHECK(p->deltaX.raw > slow && Realistic_Sprinting(p));
+        tickInput(MATCH_DOWN, contain);
+        CHECK(p->deltaX.raw > 0); /* inertia */
+        for (int i = 0; i < 44; i++) tickInput(MATCH_DOWN, contain);
+        CHECK(p->deltaY.raw > 0 && !p->deltaX.raw && (p->direction == 6 || p->direction == 7));
+    }
+
+    /* Smart and directional selection, rearm and loss of eligibility. */
+    p = duel(19);
+    place(a, 311, 411);
+    place(c, 311, 487);
+    tickInput(0, (RealisticInput){.change = 1});
+    CHECK(blue->controlledPlayer == a);
+    play(32, 0);
+    CHECK(blue->controlledPlayer == a);
+    place(p, 322, 449);
+    place(a, 303, 411);
+    place(c, 303, 487);
+    for (int i = 0; i < 4; i++) tickInput(0, (RealisticInput){.rightY = 32000});
+    CHECK(blue->controlledPlayer == c);
+    for (int i = 0; i < 4; i++) tickInput(0, (RealisticInput){.rightY = -32000});
+    CHECK(blue->controlledPlayer == c);
+    tickInput(0, (RealisticInput){.rightY = 4000});
+    tickInput(0, (RealisticInput){.rightY = -32000});
+    CHECK(blue->controlledPlayer == a);
+    a->sentAway = 1;
+    play(2, 0);
+    CHECK(blue->controlledPlayer == p);
+    c->onScreen = 0;
+    blue->spritesTable[4]->sentAway = 1;
+    tickInput(0, (RealisticInput){.change = 1});
+    play(1, 0);
+    CHECK(blue->controlledPlayer == p);
+    p->sentAway = 1;
+    play(2, 0);
+    CHECK(!blue->controlledPlayer);
+
+    /* Screen with the human, send just one teammate, then release. */
+    p = duel(22);
+    place(a, 303, 413);
+    place(c, 303, 509);
+    tickInput(0, (RealisticInput){.pressure = 1});
+    CHECK(blue->controlledPlayer == p && a->destX == b->x.s.i && a->destY == b->y.s.i);
+    CHECK(c->destY == b->y.s.i - 45 && !p->deltaX.raw && !p->deltaY.raw);
+    play(2, 0);
+    CHECK(a->destY != b->y.s.i && blue->controlledPlayer == p);
+
+    /* Without RB the marker still closes down a bad touch while the
+     * controlled defender stays out of the duel. */
+    p = duel(40);
+    place(b, 306, 449);
+    place(a, 306, 415);
+    tickInput(0, (RealisticInput){.contain = 1});
+    CHECK(blue->controlledPlayer == p && a->destX == b->x.s.i && a->destY == b->y.s.i);
+
+    /* A rolling interception is still automatic. A defensive edge on
+     * the other team's frame cannot become a buffered kick on contact. */
+    for (int shot = 0; shot <= 1; shot++) {
+        p = incoming(0, 1, -7, 0, 1024);
+        _lastTeamPlayed = red;
+        red->passInProgress = 1;
+        CHECK(Realistic_Defending(1));
+        for (int f = 0; f < 4; f++) tickInput(MATCH_FIRE, (RealisticInput){.shot = shot});
+        play(5, 0);
+        CHECK(Realistic_Owner() == p && !blue->passInProgress && !blue->shooting && !b->deltaZ.raw);
+        /* Attack edge, opposing interception, then a defensive poll
+         * while still held. Neither pass nor shot may start a challenge. */
+        p = incoming(0, 1, -15, 0, 1024);
+        _lastTeamPlayed = blue;
+        place(q, p->x.s.i - 18, p->y.s.i);
+        q->sentAway = 0;
+        tickInput(MATCH_FIRE, (RealisticInput){.shot = shot});
+        CHECK(Realistic_Owner() == q);
+        red->resetControls = 1;
+        place(p, q->x.s.i + 8, q->y.s.i);
+        tickInput(MATCH_FIRE, (RealisticInput){.shot = shot});
+        CHECK(Realistic_Owner() == q && p->playerState == PL_NORMAL);
+        play(2, 0);
+        CHECK(!blue->quickFire && !blue->normalFire);
+    }
+
+    /* A pass headed toward our own goal. The goal-side defender beats a
+     * closer player trailing the ball. Check both ends and both keepers. */
+    for (int t = 0; t < 2; t++) {
+        startEleven(0);
+        TeamGeneralInfo *team = teams[t];
+        team->playerNumber = 1;
+        int sign = t ? 1 : -1;
+        Sprite *keeper = team->spritesTable[0], *ahead = team->spritesTable[2];
+        for (int i = 1; i < 11; i++) {
+            place(team->spritesTable[i], 150, 450);
+            place(teams[1 - t]->spritesTable[i], 510, 450);
+        }
+        place(team->spritesTable[1], 310, 449);
+        place(ahead, 336, 449 + sign * 34);
+        place(team->spritesTable[3], 336, 449 - sign * 20);
+        team->controlledPlayer = team->spritesTable[1];
+        place(b, 336, 449);
+        _lastTeamPlayed = teams[1 - t];
+        b->speed = 1350;
+        b->destY += sign * 500;
+        b->deltaY.raw = sign * 3 * 65536;
+        _frameCount = t;
+        tickInput(0, (RealisticInput){.change = 1, .rush = 1});
+        CHECK(team->controlledPlayer == ahead);
+        CHECK(keeper->destY == (t ? 685 : 213) && sign * keeper->deltaY.raw < 0);
+        play(2, 0);
+        CHECK(keeper->destY != (t ? 685 : 213));
+        Realistic_Sample(1, (RealisticInput){.rush = 1}, 0);
+        keeper->playerState = PL_GOALIE_DIVING_HIGH;
+        CHECK(!Realistic_Rush(team, keeper));
+        keeper->playerState = PL_NORMAL;
+        team->goalkeeperPlaying = 1;
+        CHECK(!Realistic_Rush(team, keeper));
+        team->goalkeeperPlaying = 0;
+        extern int16_t _playingPenalties, _penalty;
+        _playingPenalties = 1;
+        CHECK(!Realistic_Rush(team, keeper));
+        _playingPenalties = 0;
+        _penalty = 1;
+        CHECK(!Realistic_Rush(team, keeper));
+        _penalty = 0;
+
+        /* At contact Y must not pre-empt the keeper's handling routine. */
+        tick(0);
+        place(keeper, 336, t ? 752 : 146);
+        place(b, 336, keeper->y.s.i - sign * 4);
+        b->speed = 0;
+        tickInput(0, (RealisticInput){.rush = 1});
+        CHECK(!Realistic_Live() && team->controlledPlayer == keeper);
+    }
+    printf("Manual defense: %s\n", failures ? "FAIL" : "PASS");
+    return failures;
+}
+
 static int movementTests(void)
 {
     int failures = 0;
@@ -511,6 +779,153 @@ static void setStick(SDL_Joystick *pad, int degrees, int percent, int rt)
     SDL_JoystickSetVirtualAxis(pad, 5, rt * 65535 / 100 - 32768);
 #endif
     SDL_JoystickUpdate();
+}
+
+/* Button numbers here follow the standard Gamepad API. SDL maps LB/RB
+ * to different indices, and the raw six-axis fixture has analog LT/RT. */
+static void defensePadState(SDL_Joystick *pad, int button, int lt, int rx, int ry)
+{
+#ifdef SWOS_WASM_BUILD
+    EM_ASM({ Module['testDefense']($0, $1, $2, $3); }, button, lt, rx, ry);
+#else
+    int mapped = SDL_GameControllerFromInstanceID(SDL_JoystickInstanceID(pad)) != NULL;
+    SDL_JoystickSetVirtualAxis(pad, 2, rx);
+    SDL_JoystickSetVirtualAxis(pad, 3, ry);
+    SDL_JoystickSetVirtualAxis(pad, 4, lt ? 32767 : -32768);
+    for (int i = 0; i < 6; i++) {
+        int index = mapped && i >= 4 ? (i == 4 ? SDL_CONTROLLER_BUTTON_LEFTSHOULDER
+                                                : SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) : i;
+        SDL_JoystickSetVirtualButton(pad, index, i == button);
+    }
+#endif
+    SDL_JoystickUpdate();
+}
+
+static void padFrame(void)
+{
+    MatchStep_AdvanceClock();
+    InputSDL_PostFrame();
+    simulateFrame();
+}
+
+static int defensePad(SDL_Joystick *pad)
+{
+    extern uint16_t _twoPlayers;
+    _twoPlayers = 1;
+    int failures = 0;
+    TeamGeneralInfo *team = teams[0];
+    Sprite *p, *a = team->spritesTable[2], *c = team->spritesTable[3];
+    RealisticInput in;
+    defensePadState(pad, -1, 0, 0, 0);
+    p = duel(23);
+    team->playerNumber = 2;
+    setStick(pad, 0, 100, 75);
+    defensePadState(pad, 5, 1, 0, 0);
+    CHECK(InputSDL_AnyPadControls(&in) == MATCH_RIGHT && in.pressure && in.contain && in.trigger > 0.7);
+    padFrame();
+    CHECK(p->direction == 6 && p->deltaX.raw > 0 && Realistic_Sprinting(p));
+    CHECK(team->controlledPlayer == p && a->destY == _ballSprite.y.s.i);
+    setStick(pad, 0, 0, 0);
+    defensePadState(pad, 4, 0, 0, 0);
+    CHECK(!InputSDL_AnyPadControls(&in) && in.change && !in.pressure && !in.contain);
+    padFrame();
+    padFrame();
+    CHECK(team->controlledPlayer == a);
+    place(p, 335, 449);
+    place(a, 310, 412);
+    place(c, 310, 488);
+    defensePadState(pad, -1, 0, 0, 30000);
+    CHECK(!InputSDL_AnyPadControls(&in) && !in.change && in.rightY > 29000);
+    padFrame();
+    padFrame();
+    CHECK(team->controlledPlayer == c);
+
+    for (int shot = 0; shot <= 1; shot++) {
+        p = duel(7);
+        team->playerNumber = 2;
+        defensePadState(pad, shot, 0, 0, 0);
+        CHECK(InputSDL_AnyPadControls(&in) == MATCH_FIRE && in.shot == shot);
+        padFrame();
+        CHECK(shot ? p->playerState == PL_TACKLING : Realistic_Owner() == p);
+        defensePadState(pad, -1, 0, 0, 0);
+        padFrame();
+        padFrame();
+        CHECK(!team->shooting && !team->passInProgress);
+    }
+    /* The captured heading must survive the next stick sample in the
+     * full match input path, too. */
+    p = duel(38);
+    team->playerNumber = 2;
+    setStick(pad, 160, 100, 0);
+    defensePadState(pad, 1, 0, 0, 0);
+    int x = p->x.raw, y = p->y.raw;
+    padFrame();
+    setStick(pad, 0, 0, 0);
+    defensePadState(pad, -1, 0, 0, 0);
+    for (int i = 0; i < 3; i++) padFrame();
+    CHECK(p->playerState == PL_TACKLING && fabs(atan2(p->y.raw - y, x - p->x.raw) - 0.349066) < 0.0001);
+
+    startEleven(0);
+    team->playerNumber = 2;
+    _lastTeamPlayed = teams[1];
+    Sprite *gk = team->spritesTable[0];
+    defensePadState(pad, 3, 0, 0, 0);
+    padFrame();
+    CHECK(gk->destY == 213 && team->controlledPlayer != gk);
+    defensePadState(pad, -1, 0, 0, 0);
+    for (int i = 0; i < 16; i++) padFrame();
+    CHECK(gk->destY != 213);
+#ifndef SWOS_WASM_BUILD
+    /* Short SDL events can arrive and disappear between two samples. */
+    int mapped = SDL_GameControllerFromInstanceID(SDL_JoystickInstanceID(pad)) != NULL;
+    SDL_Event tap = {.jbutton = {.type = mapped ? SDL_CONTROLLERBUTTONDOWN : SDL_JOYBUTTONDOWN,
+                                 .which = SDL_JoystickInstanceID(pad), .button = 1}};
+    p = duel(20);
+    team->playerNumber = 2;
+    InputSDL_HandleEvent(&tap);
+    padFrame();
+    CHECK(p->playerState == PL_TACKLING);
+    p = duel(20);
+    team->playerNumber = 2;
+    extern volatile uint16_t _paused;
+    _paused = 1;
+    InputSDL_HandleEvent(&tap);
+    InputSDL_PostFrame();
+    _paused = 0;
+    padFrame();
+    CHECK(p->playerState == PL_NORMAL);
+
+    /* A remap applies to both match and drill, on raw and mapped pads. */
+    extern int InputSDL_PlayerDevice(int p);
+    extern int InputSDL_SetPadButton(int d, int bench, int b);
+    int device = InputSDL_PlayerDevice(mapped);
+    CHECK(!InputSDL_SetPadButton(device, 0, 1));
+    defensePadState(pad, 1, 0, 0, 0);
+    CHECK(InputSDL_AnyPadControls(&in) == MATCH_FIRE && !in.shot);
+    defensePadState(pad, 0, 0, 0, 0);
+    CHECK(InputSDL_AnyPadControls(&in) == MATCH_FIRE && in.shot);
+    CHECK(!InputSDL_SetPadButton(device, 0, -1));
+    defensePadState(pad, -1, 0, 0, 0);
+    InputSDL_AnyPadControls(&in);
+    if (mapped) {
+        extern volatile uint16_t _keyCount;
+        SDL_Event event = {.cbutton = {.type = SDL_CONTROLLERBUTTONDOWN, .which = SDL_JoystickInstanceID(pad),
+                                        .button = SDL_CONTROLLER_BUTTON_Y}};
+        duel(30);
+        team->playerNumber = 2;
+        uint16_t before = _keyCount;
+        InputSDL_HandleEvent(&event);
+        CHECK(_keyCount == before);
+        startDrill(0);
+        team->playerNumber = 2;
+        InputSDL_HandleEvent(&event);
+        CHECK(_keyCount == before + 1);
+        _keyCount = before;
+    }
+#endif
+    _twoPlayers = 0;
+    printf("Defense controls: %s\n", failures ? "FAIL" : "PASS");
+    return failures;
 }
 
 static int movementPad(SDL_Joystick *pad)
@@ -893,7 +1308,7 @@ static int selftest(void)
         CHECK(Realistic_Owner() == q);
         _bottomTeamData.resetControls = 1;
         int fouls = _topTeamData.teamStatsPtr->foulsConceded;
-        tick((rear ? MATCH_RIGHT : MATCH_LEFT) | MATCH_FIRE);
+        tickInput((rear ? MATCH_RIGHT : MATCH_LEFT) | MATCH_FIRE, (RealisticInput){.shot = 1});
         CHECK(p->playerState == PL_TACKLING);
         for (int i = 0; i < 30 && Realistic_Live() && Realistic_Owner() == q; i++)
             tick(0);
@@ -904,6 +1319,7 @@ static int selftest(void)
 
     failures += receptionTests();
     failures += movementTests();
+    failures += defenseTests();
 
 #if SDL_VERSION_ATLEAST(2, 0, 14) && !defined(SWOS_WASM_BUILD)
     /* Drive the real local match input path. The top team is P2, first
@@ -924,6 +1340,7 @@ static int selftest(void)
         CHECK(j);
         if (!j) break;
         failures += movementPad(j);
+        failures += defensePad(j);
         for (int shot = 0; shot < 2; shot++) {
             startDrill(0);
             play(10, 0);
@@ -974,12 +1391,15 @@ static int selftest(void)
             SDL_JoystickUpdate();
             RealisticInput input;
             CHECK(InputSDL_AnyPadControls(&input) == MATCH_RIGHT && !input.travel && input.trigger > 0.7);
+            defensePadState(j, 5, 1, 22000, 0);
+            CHECK(InputSDL_AnyPadControls(&input) == MATCH_RIGHT && input.pressure && input.contain);
             e.jdevice.type = SDL_JOYDEVICEREMOVED;
             e.jdevice.which = SDL_JoystickInstanceID(j);
             CHECK(SDL_JoystickDetachVirtual(devices[i]) == 0);
             devices[i] = -1;
             InputSDL_HandleEvent(&e);
-            CHECK(!InputSDL_AnyPadControls(&input) && !input.trigger && !input.travel);
+            CHECK(!InputSDL_AnyPadControls(&input) && !input.trigger && !input.travel &&
+                  !input.contain && !input.pressure && !input.rightX);
             for (int f = 0; f < 16; f++) {
                 MatchStep_AdvanceClock();
                 InputSDL_PostFrame();
@@ -1014,6 +1434,7 @@ static int selftest(void)
         CHECK(SDL_Init(SDL_INIT_GAMECONTROLLER) == 0);
         InputSDL_Init();
         failures += movementPad(NULL);
+        if (EM_ASM_INT({ return !!Module['testDefense']; })) failures += defensePad(NULL);
         InputSDL_Shutdown();
         SDL_Quit();
     }
@@ -1175,7 +1596,15 @@ static void drawDrill(int pressure, int count, int best, const char *status, int
     snprintf(label, sizeof label, "PASSES  %02d    MELHOR  %02d", count, best);
     text(350 - Micro_Width(label), 11, label, White);
     if (paused) drawPassSettings(passSetting);
-    if (hasPad) {
+    if (Realistic_Defending(1) && !paused) {
+        if (hasPad) {
+            text(10, 259, "LT   CONTER     RT   CORRER     A   BOTE     B   CARRINHO     RB   PRESSIONAR", White);
+            text(10, 271, "LB OU ANALOGICO DIREITO   TROCAR     Y   MARCACAO     X   REINICIAR", Mint);
+        } else {
+            text(10, 259, "C   CONTER    SHIFT   CORRER    ESPACO   BOTE    X   CARRINHO    V   PRESSIONAR", White);
+            text(10, 271, "Z OU I J K L   TROCAR      TAB   MARCACAO      R   REINICIAR      P   PAUSA", Mint);
+        }
+    } else if (hasPad) {
         text(10, 259, "A   SEGURE E SOLTE PARA PASSAR    B   CHUTE    RT OU 2 TOQUES   ARRANCAR", White);
         text(10, 271, "Y   MARCACAO      X   REINICIAR      START   PAUSA E AJUSTES DE PASSE", Mint);
     } else {
@@ -1201,9 +1630,10 @@ static int controls(void)
 
 /* Latch short button presses just like keystrokes. Held actions and the
  * stick are sampled independently at each simulation step. */
-static SDL_Keycode drillButton(Uint8 button)
+static SDL_Keycode drillButton(int button)
 {
     switch (button) {
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return SDLK_z;
     case SDL_CONTROLLER_BUTTON_A: return SDLK_SPACE;
     case SDL_CONTROLLER_BUTTON_B: return SDLK_x;
     case SDL_CONTROLLER_BUTTON_START: return SDLK_p;
@@ -1221,7 +1651,7 @@ static void drill(void)
 {
     int pressure = 1, paused = 0, ended = 0, ready = 1, count = 0, best[2] = {0};
     int passSetting = DrillPower;
-    int pending = 0, pendingShot = 0, lastPad = -1;
+    int pending = 0, pendingShot = 0, pendingChange = 0, lastPad = -1;
     Sprite *passer = NULL;
     startDrill(pressure);
     tick(0);
@@ -1241,10 +1671,10 @@ static void drill(void)
             }
             SDL_Keycode k;
             if (e.type == SDL_CONTROLLERBUTTONDOWN && InputSDL_DrillDevice(e.cbutton.which))
-                k = drillButton(e.cbutton.button);
+                k = drillButton(InputSDL_DrillButton(e.cbutton.which, e.cbutton.button));
             else if (e.type == SDL_JOYBUTTONDOWN && InputSDL_DrillDevice(e.jbutton.which) &&
                      !SDL_GameControllerFromInstanceID(e.jbutton.which))
-                k = drillButton(e.jbutton.button == 9 ? SDL_CONTROLLER_BUTTON_START : e.jbutton.button);
+                k = drillButton(InputSDL_DrillButton(e.jbutton.which, e.jbutton.button));
             else if (e.type == SDL_KEYDOWN && !e.key.repeat)
                 k = e.key.keysym.sym;
             else
@@ -1261,10 +1691,10 @@ static void drill(void)
                 tick(0);
                 passer = NULL;
                 ready = 1;
-                pending = pendingShot = paused = ended = count = 0;
+                pending = pendingShot = pendingChange = paused = ended = count = 0;
             } else if (k == SDLK_p) {
                 paused = !paused;
-                pending = pendingShot = 0;
+                pending = pendingShot = pendingChange = 0;
             } else if (paused && e.type == SDL_KEYDOWN) {
                 if (k == SDLK_UP || k == SDLK_w) adjustPassSettings(&passSetting, MATCH_UP);
                 if (k == SDLK_DOWN || k == SDLK_s) adjustPassSettings(&passSetting, MATCH_DOWN);
@@ -1273,6 +1703,7 @@ static void drill(void)
             } else if (!paused) {
                 if (k == SDLK_SPACE || k == SDLK_LCTRL || k == SDLK_RETURN) pending |= MATCH_FIRE;
                 if (k == SDLK_x) pendingShot = 1;
+                if (k == SDLK_z) pendingChange = 1;
                 if (k == SDLK_UP || k == SDLK_w) pending |= MATCH_UP;
                 if (k == SDLK_DOWN || k == SDLK_s) pending |= MATCH_DOWN;
                 if (k == SDLK_LEFT || k == SDLK_a) pending |= MATCH_LEFT;
@@ -1295,22 +1726,27 @@ static void drill(void)
         int hasPad = pad >= 0;
         if (lastPad >= 0 && !hasPad && !ready && !ended) paused = 1;
         int pressed = pad > 0 ? pad & ~(lastPad > 0 ? lastPad : 0) : 0;
-        if (paused) adjustPassSettings(&passSetting, pressed);
+        if (paused) {
+            Realistic_CancelInput(1);
+            adjustPassSettings(&passSetting, pressed);
+        }
         /* A latched analog direction becomes a full digital step if the
          * stick returns to neutral before the next team poll. */
-        if (paused || ended) pending = pendingShot = 0;
+        if (paused || ended) pending = pendingShot = pendingChange = 0;
         else if (input.travel) pending |= pressed & MATCH_FIRE;
         else pending |= pressed;
         lastPad = pad;
         if (pending || pendingShot || input.travel) ready = 0;
         if (!paused && !ended && !ready) {
+            InputSDL_RealisticKeys(&input, 1);
             input.shot |= pendingShot;
-            tickInput(controls() | pending | (hasPad ? pad : 0), input);
+            input.change |= pendingChange;
+            tickInput(controls() | pending | (input.shot ? MATCH_FIRE : 0) | (hasPad ? pad : 0), input);
             /* Passes and shots have their own latch. Holding a tap through
              * the next poll would sample the stick again after release. */
-            pendingShot = 0;
+            pendingShot = pendingChange = 0;
+            pending &= ~MATCH_FIRE;
             if (_frameCount & 1) pending = 0;
-            else if (_topTeamData.playerHasBall || _topTeamData.passingToPlayer) pending &= ~MATCH_FIRE;
             ended = _gameStatePl != ST_GAME_IN_PROGRESS || _ballSprite.x.s.i < Left ||
                     _ballSprite.x.s.i > Right || _ballSprite.y.s.i < Top || _ballSprite.y.s.i > Bottom;
         }
