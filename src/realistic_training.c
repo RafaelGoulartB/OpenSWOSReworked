@@ -148,7 +148,7 @@ static int hasPassLine(void)
 /* Exercise the game input path, including alternate-team polling. */
 static int selftest(void)
 {
-    static PlatformInitOptions opts = {.pass_assist = REAL_PASS_DEFAULT, .pass_power = REAL_PASS_POWER_DEFAULT};
+    static PlatformInitOptions opts = {.pass_assist = REAL_PASS_DEFAULT, .pass_power = REAL_PASS_POWER_DEFAULT, .pass_line = 1};
     g_arcadeOpts = &opts;
     int failures = 0;
 #define CHECK(test)                                                                                            \
@@ -287,10 +287,13 @@ static int selftest(void)
         RealisticInput stick = {30000, 3600};
         Realistic_Sample(1, stick, MATCH_RIGHT | MATCH_FIRE);
         CHECK(hasPassLine() && linePixels == 13 && endX == 18 && endY == (assist ? 0 : 2));
-        CHECK(!_topTeamData.passToPlayerPtr && !_topTeamData.passingToPlayer);
+        int guideX = endX, guideY = endY;
+        Settings_TogglePassLine(&opts, NULL);
+        CHECK(!hasPassLine() && !_topTeamData.passToPlayerPtr && !_topTeamData.passingToPlayer);
         tickInput(MATCH_RIGHT, stick);
-        CHECK(_ballSprite.deltaX.raw > 0 &&
-              fabs((double)_ballSprite.deltaY.raw / _ballSprite.deltaX.raw * endX - endY) <= 0.5);
+        CHECK(_ballSprite.speed == 1155 - 16 && _ballSprite.deltaX.raw > 0 &&
+              fabs((double)_ballSprite.deltaY.raw / _ballSprite.deltaX.raw * guideX - guideY) <= 0.5);
+        Settings_TogglePassLine(&opts, NULL);
         CHECK(!hasPassLine());
     }
     startDrill(0);
@@ -594,42 +597,53 @@ static void drawPlayer(const Sprite *p, int selected)
             box(x - 4 + j, y - 23 + j, 9 - 2 * j, 1, c);
     }
 }
-static void drawPassSettings(int powerSelected)
+enum { DrillPower, DrillAssist, DrillLine };
+
+static void drawPassSettings(int selected)
 {
     char label[32];
     const int power = g_arcadeOpts->pass_power, degrees = g_arcadeOpts->pass_assist;
     const int pos = Realistic_PassPowerOffset(power, 84);
-    const int row = powerSelected ? 114 : 137;
-    box(78, 90, 204, 98, Ink);
-    text(180 - Micro_Width("AJUSTES DE PASSE") / 2, 99, "AJUSTES DE PASSE", Mint);
+    const int row = 102 + 23 * selected;
+    const int powerInk = selected == DrillPower ? Gold : White;
+    const int assistInk = selected == DrillAssist ? Gold : White;
+    const int lineInk = selected == DrillLine ? Gold : White;
+    box(78, 78, 204, 121, Ink);
+    text(180 - Micro_Width("AJUSTES DE PASSE") / 2, 87, "AJUSTES DE PASSE", Mint);
     box(86, row, 188, 21, 0x203d50);
     box(86, row, 2, 21, Gold);
-    text(94, 122, "FORCA DO PASSE", powerSelected ? Gold : White);
-    box(156, 123, 84, 3, 0x476374);
-    if (pos) box(156, 123, pos, 3, Mint);
-    box(154 + pos, 120, 5, 9, powerSelected ? Gold : White);
+    text(94, 110, "FORCA DO PASSE", powerInk);
+    box(156, 111, 84, 3, 0x476374);
+    if (pos) box(156, 111, pos, 3, Mint);
+    box(154 + pos, 108, 5, 9, powerInk);
     snprintf(label, sizeof label, "%d%%", power);
-    text(266 - Micro_Width(label), 122, label, powerSelected ? Gold : White);
-    text(94, 145, "ASSISTENCIA", powerSelected ? White : Gold);
+    text(266 - Micro_Width(label), 110, label, powerInk);
+    text(94, 133, "ASSISTENCIA", assistInk);
     if (degrees) snprintf(label, sizeof label, "+/- %d GRAUS", degrees);
     else snprintf(label, sizeof label, "DESLIGADA  /  MANUAL");
-    text(266 - Micro_Width(label), 145, label, powerSelected ? White : Gold);
+    text(266 - Micro_Width(label), 133, label, assistInk);
+    text(94, 156, "LINHA DE MIRA", lineInk);
+    const char *line = g_arcadeOpts->pass_line ? "LIGADA" : "DESLIGADA";
+    text(266 - Micro_Width(line), 156, line, lineInk);
     const char *help = "CIMA / BAIXO  SELECIONAR     ESQ / DIR  AJUSTAR";
-    text(180 - Micro_Width(help) / 2, 170, help, Mint);
+    text(180 - Micro_Width(help) / 2, 181, help, Mint);
 }
 
-static void adjustPassSettings(int *powerSelected, int keys)
+static void adjustPassSettings(int *selected, int keys)
 {
-    if (keys & MATCH_UP) *powerSelected = 1;
-    else if (keys & MATCH_DOWN) *powerSelected = 0;
-    else if (keys & (MATCH_LEFT | MATCH_RIGHT)) {
+    if (keys & MATCH_UP) {
+        if (*selected > DrillPower) (*selected)--;
+    } else if (keys & MATCH_DOWN) {
+        if (*selected < DrillLine) (*selected)++;
+    } else if (keys & (MATCH_LEFT | MATCH_RIGHT)) {
         int dir = keys & MATCH_LEFT ? -1 : 1;
-        if (*powerSelected) Settings_StepPassPower(g_arcadeOpts, g_arcadeIniPath, dir);
-        else Settings_StepPassAssist(g_arcadeOpts, g_arcadeIniPath, dir);
+        if (*selected == DrillPower) Settings_StepPassPower(g_arcadeOpts, g_arcadeIniPath, dir);
+        else if (*selected == DrillAssist) Settings_StepPassAssist(g_arcadeOpts, g_arcadeIniPath, dir);
+        else Settings_TogglePassLine(g_arcadeOpts, g_arcadeIniPath);
     }
 }
 
-static void drawDrill(int pressure, int count, int best, const char *status, int hasPad, int paused, int powerSelected)
+static void drawDrill(int pressure, int count, int best, const char *status, int hasPad, int paused, int passSetting)
 {
     char label[80];
     color(Ink);
@@ -672,7 +686,7 @@ static void drawDrill(int pressure, int count, int best, const char *status, int
     text(180 - Micro_Width(status) / 2, 11, status, Gold);
     snprintf(label, sizeof label, "PASSES  %02d    MELHOR  %02d", count, best);
     text(350 - Micro_Width(label), 11, label, White);
-    if (paused) drawPassSettings(powerSelected);
+    if (paused) drawPassSettings(passSetting);
     if (hasPad) {
         text(10, 259, "CONTROLE OK     A   SEGURE E SOLTE PARA PASSAR     B   CHUTE     2 TOQUES   ARRANCAR", White);
         text(10, 271, "Y   MARCACAO      X   REINICIAR      START   PAUSA E AJUSTES DE PASSE", Mint);
@@ -718,7 +732,7 @@ static SDL_Keycode drillButton(Uint8 button)
 static void drill(void)
 {
     int pressure = 1, paused = 0, ended = 0, ready = 1, count = 0, best[2] = {0};
-    int powerSelected = 1;
+    int passSetting = DrillPower;
     int pending = 0, pendingShot = 0, lastPad = -1;
     Sprite *passer = NULL;
     startDrill(pressure);
@@ -763,10 +777,10 @@ static void drill(void)
                 paused = !paused;
                 pending = pendingShot = 0;
             } else if (paused && e.type == SDL_KEYDOWN) {
-                if (k == SDLK_UP || k == SDLK_w) adjustPassSettings(&powerSelected, MATCH_UP);
-                if (k == SDLK_DOWN || k == SDLK_s) adjustPassSettings(&powerSelected, MATCH_DOWN);
-                if (k == SDLK_LEFT || k == SDLK_a) adjustPassSettings(&powerSelected, MATCH_LEFT);
-                if (k == SDLK_RIGHT || k == SDLK_d) adjustPassSettings(&powerSelected, MATCH_RIGHT);
+                if (k == SDLK_UP || k == SDLK_w) adjustPassSettings(&passSetting, MATCH_UP);
+                if (k == SDLK_DOWN || k == SDLK_s) adjustPassSettings(&passSetting, MATCH_DOWN);
+                if (k == SDLK_LEFT || k == SDLK_a) adjustPassSettings(&passSetting, MATCH_LEFT);
+                if (k == SDLK_RIGHT || k == SDLK_d) adjustPassSettings(&passSetting, MATCH_RIGHT);
             } else if (!paused) {
                 if (k == SDLK_SPACE || k == SDLK_LCTRL || k == SDLK_RETURN) pending |= MATCH_FIRE;
                 if (k == SDLK_x) pendingShot = 1;
@@ -792,7 +806,7 @@ static void drill(void)
         int hasPad = pad >= 0;
         if (lastPad >= 0 && !hasPad && !ready && !ended) paused = 1;
         int pressed = pad > 0 ? pad & ~(lastPad > 0 ? lastPad : 0) : 0;
-        if (paused) adjustPassSettings(&powerSelected, pressed);
+        if (paused) adjustPassSettings(&passSetting, pressed);
         if (paused || ended) pending = pendingShot = 0;
         else pending |= pressed;
         lastPad = pad;
@@ -831,7 +845,7 @@ static void drill(void)
                              : Realistic_Sprinting(owner) ? "ARRANCADA"
                              : owner->isMoving            ? "CONDUCAO"
                                                           : "DOMINIO";
-        drawDrill(pressure, count, best[pressure], status, hasPad, paused, powerSelected);
+        drawDrill(pressure, count, best[pressure], status, hasPad, paused, passSetting);
     }
 }
 

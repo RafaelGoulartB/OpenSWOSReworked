@@ -135,6 +135,7 @@ typedef struct {
     int                    dos_gameplay;     /* the gameplay style, GAMEPLAY_* (dos_mode.h): 0 AMIGA, 1 DOS, 2 XBOX */
     int                    pass_assist;      /* offline REALISTIC, degrees either side of the aim */
     int                    pass_power;       /* offline REALISTIC, percentage of pass launch speed */
+    int                    pass_line;        /* show the REALISTIC pass direction while charging */
     int                    contest_own_ratings_unused; /* 1 = a contested ball's dice rates each side by the man at the
                                               * ball; 0 (default) = the original's squad-slot lookup
                                               * (ball_possession.c, _gContestOwnRatings). Offline only. */

@@ -31,9 +31,10 @@ void Settings_Load(PlatformInitOptions *opts, const char *path);
  * rule values the operator just changed. NOT used on normal startup (it would
  * clobber a hand-edited file); use Settings_AppendMissing for that. */
 void Settings_Save(const PlatformInitOptions *opts, const char *path);
-/* Shared by GAMEPLAY OPTIONS and the standalone REALISTIC drill. */
+/* Shared by the match menus and the standalone REALISTIC drill. */
 void Settings_StepPassAssist(PlatformInitOptions *opts, const char *path, int dir);
 void Settings_StepPassPower(PlatformInitOptions *opts, const char *path, int dir);
+void Settings_TogglePassLine(PlatformInitOptions *opts, const char *path);
 
 /* Non-destructive: if `path` is absent, write it in full (Settings_Save);
  * otherwise APPEND only the keys it's missing, preserving the user's values,

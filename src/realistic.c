@@ -225,6 +225,7 @@ static PassDirection passDirection(TeamGeneralInfo *team, Sprite *player, Realis
 
 void Realistic_DrawPassLine(int bx, int by, void (*dot)(int, int))
 {
+    if (g_arcadeOpts && !g_arcadeOpts->pass_line) return;
     TeamGeneralInfo *team = possession.team;
     if (!Realistic_Live() || !team || !team->playerNumber || !outfielder(possession.player) ||
         team->resetControls || _inSubstitutesMenu || _ballSprite.z.s.i > 4) return;

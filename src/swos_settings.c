@@ -303,6 +303,8 @@ static int handler(void *user, const char *section,
         int b;
         if (eqi(name, "fire_hold_lockout") && parse_bool(value, &b))
             opts->fire_hold_lockout = b;
+        else if (eqi(name, "pass_line") && parse_bool(value, &b))
+            opts->pass_line = b;
         else if (eqi(name, "pass_assist")) {
             if (eqi(value, "0") || eqi(value, "6") || eqi(value, "8") || eqi(value, "10"))
                 opts->pass_assist = atoi(value);
@@ -808,6 +810,9 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, Sett
     SETTING(n) = (IniEntry){ "gameplay", "pass_power",
         "; REALISTIC ground pass speed in percent. 80 to 140 in steps of 5, default 110.",
         vbuf[10] };
+    SETTING(n) = (IniEntry){ "gameplay", "pass_line",
+        "; Show the white aiming line while charging a REALISTIC pass. Default true.",
+        opts->pass_line ? "true" : "false" };
     SETTING(n) = (IniEntry){ "replays", "auto_save",
         "; auto_save: true | false — every match is recorded to LATEST.SRP in the save\n"
         "; folder and can be watched from HIGHLIGHTS -> MATCH REPLAYS. true also keeps a dated\n"
@@ -1496,6 +1501,12 @@ void Settings_StepPassPower(PlatformInitOptions *opts, const char *path, int dir
     settings_save(opts, path, 0);
 }
 
+void Settings_TogglePassLine(PlatformInitOptions *opts, const char *path)
+{
+    opts->pass_line = !opts->pass_line;
+    settings_save(opts, path, 0);
+}
+
 /* Back-compat alias for the startup/shutdown path: now identical to the
  * non-destructive Settings_Save. */
 void Settings_AppendMissing(const PlatformInitOptions *opts, const char *path)
@@ -1672,6 +1683,7 @@ int Settings_LauncherSelfTest(void)
         { "gameplay", "style",            { "amiga", "dos", "realistic" } },
         { "gameplay", "pass_assist",      { "0", "6", "8", "10" } },
         { "gameplay", "pass_power",       { "80", "100", "110", "140" } },
+        { "gameplay", "pass_line",        { "true", "false" } },
         { "graphics", "style",            { "amiga", "dos", "2020" } },
 #if SWOS_TWEAK_STRONGER_GK
         { "tweaks",   "stronger_goalkeeper_ai", { "true", "false" } },

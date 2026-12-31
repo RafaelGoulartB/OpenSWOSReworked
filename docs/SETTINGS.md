@@ -90,6 +90,7 @@ style=amiga           ; amiga | dos | xbox | amiga60 | moon | realistic
                       ; Online matches use the host's style, AMIGA for a REALISTIC host.
 pass_assist=8         ; REALISTIC ground passes, degrees either side. 0 (manual) | 6 | 8 | 10
 pass_power=110        ; REALISTIC ground pass speed, 80 to 140 percent in steps of 5
+pass_line=true        ; show the white line while aiming a REALISTIC pass
 
 [graphics]
 clash_kits=true       ; SWOS 2020's GK/REF CLASH KITS (src/clash_kits.c): when either team
@@ -372,8 +373,11 @@ and down to select a setting and left and right to adjust it.
   At the default of 110%, the same press gives 10% more speed than the
   original 100% setting. The charge time and shot power stay the same.
 - **Assist** offers OFF (manual), ±6°, ±8° (default) and ±10°.
+- **Pass line** is on by default. To hide it, switch **LINHA DE MIRA** to
+  **DESLIGADA** in the drill or **OPTIONS → SETTINGS → DISPLAY → REALISTIC
+  PASS LINE** to **OFF** in the game. This leaves aim assistance and power unchanged.
 
-Both menus save `pass_power` and `pass_assist` under `[gameplay]` in
+Both menus save `pass_power`, `pass_assist` and `pass_line` under `[gameplay]` in
 `SWOS.ini`. Browser builds share these settings on the same origin when
 local storage is available.
 
