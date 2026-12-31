@@ -310,6 +310,7 @@ static int handler(void *user, const char *section,
             else if (eqi(value, "xbox"))  opts->dos_gameplay = GAMEPLAY_XBOX;
             else if (eqi(value, "amiga60")) opts->dos_gameplay = GAMEPLAY_AMIGA60;
             else if (eqi(value, "moon"))  opts->dos_gameplay = GAMEPLAY_MOON;
+            else if (eqi(value, "realistic")) opts->dos_gameplay = GAMEPLAY_REALISTIC;
         }
         /* `view` is gone (2026-09-29): the view is part of the style, one setting.
          * An old line is ignored rather than honoured -- a view that differs from the
@@ -635,7 +636,10 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, char
     SETTING(n) = (IniEntry){ "video",  "renderer",   "; renderer: accel (the GPU presenter, else SDL's) | sdl (SDL's renderer) | software", renderer_str(opts->renderer) };
     SETTING(n) = (IniEntry){ "video",  "vsync",      "; vsync: true | false  (accel renderer only)", opts->vsync ? "true" : "false" };
     SETTING(n) = (IniEntry){ "video",  "subpixel_scroll", "; subpixel_scroll: true | false. Smooths scrolling by shifting the frame by the camera's sub-pixel remainder. Never blurs. Off = compare", opts->subpixel_scroll ? "true" : "false" };
-    SETTING(n) = (IniEntry){ "video",  "scaling",    "; scaling: sharp | smooth | pixel_perfect. A fullscreen scale is rarely a whole number (1080/272 = 3.97), so a plain nearest copy makes some pixels bigger than others. smooth evens them. pixel_perfect: whole multiples only, all pixels alike; a screen it does not fill leaves a border (1080p and 2160p it fills)", opts->scaling_smooth ? "smooth" : opts->pixel_perfect ? "pixel_perfect" : "sharp" };
+    SETTING(n) = (IniEntry){ "video",  "scaling",    "; scaling: sharp | smooth | pixel_perfect. A fullscreen scale is rarely a whole number\n"
+        "; (1080/272 = 3.97), so a plain nearest copy makes some pixels bigger than others. smooth\n"
+        "; evens them. pixel_perfect: whole multiples only, all pixels alike; a screen it does not\n"
+        "; fill leaves a border (1080p and 2160p it fills)", opts->scaling_smooth ? "smooth" : opts->pixel_perfect ? "pixel_perfect" : "sharp" };
     SETTING(n) = (IniEntry){ "video",  "crt_mask",   "; crt_mask: off | aperture | slot | scanlines. Synthetic CRT shadow-mask drawn over the finished frame. Costs one full-screen draw however many effects are on", crt_mask_str(opts->crt_mask) };
     SETTING(n) = (IniEntry){ "video",  "crt_mask_strength", "; crt_mask_strength: 0-100. How dark the grille's off-phase gets. 0 = invisible, 100 = black between phosphors", vbuf[4] };
     SETTING(n) = (IniEntry){ "video",  "crt_vignette", "; crt_vignette: 0-100. Darkens towards the corners like a tube's edges. 0 = off", vbuf[5] };
@@ -773,7 +777,7 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, char
 
 
     SETTING(n) = (IniEntry){ "gameplay", "style",
-        "; style: amiga | dos | xbox | amiga60 | moon. The Amiga release is the definitive one and what\n"
+        "; style: amiga | dos | xbox | amiga60 | moon | realistic (offline only). The Amiga release is the definitive one and what\n"
         "; this port is reverse engineered from; dos is the PC release's 70 FPS physics,\n"
         "; timers and formations, and its 320x200 view -- the view is part of how it\n"
         "; plays (what is on screen decides which players the game picks), so the\n"
@@ -782,6 +786,7 @@ static int settings_build(const PlatformInitOptions *opts, IniEntry *items, char
         "; Amiga's game at 60 FPS; moon is its MOON SOCCER: the Amiga's, with a moon's\n"
         "; gravity. Online, the game plays the HOST's style.\n",
         opts->dos_gameplay == GAMEPLAY_DOS ? "dos" : opts->dos_gameplay == GAMEPLAY_XBOX ? "xbox"
+        : opts->dos_gameplay == GAMEPLAY_REALISTIC ? "realistic"
         : opts->dos_gameplay == GAMEPLAY_AMIGA60 ? "amiga60" : opts->dos_gameplay == GAMEPLAY_MOON ? "moon"
         : "amiga" };
     SETTING(n) = (IniEntry){ "replays", "auto_save",
@@ -1622,6 +1627,7 @@ int Settings_LauncherSelfTest(void)
         { "video",    "resolution",       { "2560x1080", "auto" } },
         { "input",    "mouse_cursor",     { "system", "workbench2", "workbench1" } },
         { "gameplay", "cpu_tactics",      { "normal", "expert" } },
+        { "gameplay", "style",            { "amiga", "dos", "realistic" } },
         { "graphics", "style",            { "amiga", "dos", "2020" } },
 #if SWOS_TWEAK_STRONGER_GK
         { "tweaks",   "stronger_goalkeeper_ai", { "true", "false" } },

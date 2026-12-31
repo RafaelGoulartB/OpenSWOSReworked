@@ -29,11 +29,14 @@
  * Amiga's with a moon's gravity. The values travel online and in recordings: never renumber.
  * The Amiga build plays AMIGA, DOS and MOON: it has no 60 Hz tick. */
 enum { GAMEPLAY_AMIGA = 0, GAMEPLAY_DOS = 1, GAMEPLAY_XBOX = 2, GAMEPLAY_AMIGA60 = 3,
-       GAMEPLAY_MOON = 4, GAMEPLAY_STYLES = 5 };
+       GAMEPLAY_MOON = 4, GAMEPLAY_STYLES = 5,
+       /* Local selection only. Keep the style in network packets and old recordings AMIGA. */
+       GAMEPLAY_REALISTIC = GAMEPLAY_STYLES, GAMEPLAY_LOCAL_STYLES };
+extern unsigned short _gameplayStyleOption;
 extern int _gGameplayStyle;
 extern int _gDosKeepers;
 void Gameplay_SetStyle(int style);
-const char *Gameplay_StyleName(int style);    /* "AMIGA", "DOS", "XBOX", "AMIGA60", "MOON" */
+const char *Gameplay_StyleName(int style);    /* "AMIGA", "DOS", "XBOX", "AMIGA60", "MOON", "REALISTIC" */
 
 extern int _gDosGraphics;
 extern int _gDosGameplay;

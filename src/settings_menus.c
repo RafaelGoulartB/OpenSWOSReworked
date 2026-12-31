@@ -880,13 +880,15 @@ _Static_assert(sizeof k_audioRows / sizeof k_audioRows[0] <= kRows, "a settings 
 
 static void style_show(char *o, int32_t c)
 {
-    static const char *const k[GAMEPLAY_STYLES] = { "AMIGA", "PC DOS", "XBOX", "AMIGA 60", "MOON" };
-    snprintf(o, (size_t)c, "%s", k[_gGameplayStyle >= 0 && _gGameplayStyle < GAMEPLAY_STYLES ? _gGameplayStyle : 0]);
+    static const char *const k[GAMEPLAY_LOCAL_STYLES] = { "AMIGA", "PC DOS", "XBOX", "AMIGA 60", "MOON", "REALISTIC" };
+    snprintf(o, (size_t)c, "%s", k[_gameplayStyleOption < GAMEPLAY_LOCAL_STYLES ? _gameplayStyleOption : 0]);
 }
 static void style_change(int32_t dir)
 {
     extern void GameplayStyle_Set(int style, int persist);  /* OPTIONS' GAMEPLAY row (menus.c) */
-    GameplayStyle_Set(step(_gGameplayStyle, dir, GAMEPLAY_STYLES), 1);
+    GameplayStyle_Set(step(_gameplayStyleOption, dir, GAMEPLAY_LOCAL_STYLES), 1);
+    if (_gameplayStyleOption == GAMEPLAY_REALISTIC)
+        note("OFFLINE ONLY. DOUBLE TAP A DIRECTION TO SPRINT");
 }
 
 static void viewer_apply(void)

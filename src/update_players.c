@@ -4,6 +4,7 @@
  * SWOS DOS Reversed by Zlatko Karakaš (https://github.com/zlatkok)
  */
 #include "update_players.h"
+#include "realistic.h"
 #include "dos_sound.h"
 #include "dos_mode.h"       /* _gDosGameplay: the DOS-only clear on the keeper handoff */
 #include "ball_physics.h"
@@ -276,6 +277,7 @@ void UpdatePlayers(TeamGeneralInfo *team) {
 
     /* ---- Apply aftertouch ---- */
     ApplyBallAfterTouch(team);
+    if (Realistic_Live()) Realistic_Prepare(team);
 
     /* ---- Penalty area checks ---- */
     ballX = ball->x.s.i;
@@ -1369,7 +1371,7 @@ not_in_penalty:
         }
 
         /* AI controls */
-        if (team->playerNumber == 0) {
+        if (team->playerNumber == 0 && !(Realistic_Live() && Realistic_AI(team, player))) {
             AI_SetControlsDirection(team);
         }
 
@@ -1461,6 +1463,17 @@ not_in_penalty:
         if (player->z.s.i != 0)
             goto finalize;
 
+        if (Realistic_Live()) {
+            switch (Realistic_Control(team, player)) {
+            case REAL_MOVE:
+                if (team->currentAllowedDirection < 0) goto snap_dest;
+                goto compute_oob_dir_mask_and_block;
+            case REAL_DESTINATION:
+                goto finalize;
+            case REAL_RELEASE:
+                goto attempt_quick_pass;
+            }
+        }
         if (team->currentAllowedDirection >= 0)
             goto maybe_grant_possession_if_close;
         player->destX = player->x.s.i;
@@ -2000,15 +2013,13 @@ not_in_penalty:
         if (team->ballLessEqual4 || team->ball4To8) {
             /* tackle_setup_attempt_context */
             int16_t d0 = player->direction;
+            int16_t opponentHadBall = team->opponentsTeam->playerHasBall;
+            if (Realistic_Live() && !Realistic_Slide(team, player))
+                goto tackle_off_ball_foul_check;
             _lastTeamPlayed = team;
             _lastPlayerPlayed = player;
             _penalty = 0;
-            _playerHadBall = 0;
-            {
-                TeamGeneralInfo *opp = team->opponentsTeam;
-                if (opp->playerHasBall)
-                    _playerHadBall = 1;
-            }
+            _playerHadBall = opponentHadBall != 0;
             if (player->tacklingTimer == (int16_t)0xFFFF)
                 PlayerTackledTheBallWeak(player, team);
             else
@@ -2022,7 +2033,7 @@ not_in_penalty:
                 opp->passingKickingPlayer = (Sprite *)0;
                 opp->spinTimer = (int16_t)0xFFFF;
                 CONTEST_LOG(ContestLog_Tackle(team, player));
-                opp->wonTheBallTimer = 12;
+                if (!Realistic_Live()) opp->wonTheBallTimer = 12;
             }
             goto finalize;
         }
@@ -2275,6 +2286,10 @@ not_in_penalty:
         team->ballY = player->y.s.i;
 
     post_pass_assist:
+        /* The low-ball handoff is decided before the loop, regardless of
+         * whether the receiver comes before or after the passer. */
+        if (Realistic_Live() && player->playerOrdinal != 1 && ball->z.s.i <= 4)
+            goto pass_follow_update_dest;
         if (team->playerNumber == 0)
             AI_Kick(player, team);
 
@@ -2471,7 +2486,7 @@ not_in_penalty:
         }
 
         /* post_match_reaction_gate */
-        if (team->updatePlayerIndex == i) {
+        if (team->updatePlayerIndex == i || Realistic_Live()) {
             if (_gameStatePl == ST_GAME_IN_PROGRESS)
                 goto idle_player_common_path;
             if (_gameState == ST_GAME_ENDED && _winningTeamPtr != (int32_t *)0) {
@@ -2509,7 +2524,7 @@ not_in_penalty:
             player->destReachedState = 2;
 
         /* maybe_ai_set_controls_dir */
-        if (team->controlledPlayer == (Sprite *)0) {
+        if (team->controlledPlayer == (Sprite *)0 && (!Realistic_Live() || team->updatePlayerIndex == i)) {
             if (team->playerNumber == 0)
                 AI_SetControlsDirection(team);
         }
@@ -2587,6 +2602,7 @@ not_in_penalty:
 
         if (_gameStatePl == ST_GAME_IN_PROGRESS) {
             SetPlayerWithNoBallDestination(player, team, ball->x.s.i, ball->y.s.i);
+            if (Realistic_Live()) Realistic_OffBall(team, player);
             T2P6_DESTX_TRAP(0xD002);
             goto enforce_free_kick_distance;
         }
@@ -2784,6 +2800,7 @@ not_in_penalty:
                 player->destX, player->destY,
                 player->x.s.i, player->y.s.i,
                 player->speed, &outDX, &outDY);
+            if (Realistic_Live()) Realistic_Motion(team, player, &outDX, &outDY);
             player->deltaX.raw = outDX;
             player->deltaY.raw = outDY;
 

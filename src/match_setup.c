@@ -8,6 +8,7 @@
 #endif
 #include "long_bench.h"
 #include "match_setup.h"
+#include "realistic.h"
 #include "dos_sound.h"
 #include "jag_graphics.h"
 #include "dos_gameplay.h"   /* ApplyGameStyle — the pitch factors below latch its tables */
@@ -286,6 +287,7 @@ static void stopPlayers(TeamGeneralInfo *team)
 __attribute__((used, externally_visible))
 void StopAllPlayers(void)
 {
+    Realistic_Stop();
     _lastCameraDirection = _cameraDirection;
     _lastPlayerTurnFlags = _playerTurnFlags;
 

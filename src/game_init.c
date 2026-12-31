@@ -9,6 +9,7 @@
 #include "player_looks.h"
 #include "swos_fixed_team_name.h"   /* SWOS_CopyTeamName17 */
 #include "game_init.h"
+#include "realistic.h"
 #include "long_bench.h"
 #include "league_phase.h"
 #include "dos_gameplay.h"   /* ApplyGameStyle — DOS/Amiga match tuning */
@@ -132,6 +133,7 @@ void InitTeamsData(void)
      * the active gDosGameplay. Done per-match so an in-game toggle takes effect on
      * the next match; with DOS gameplay off it writes the Amiga defaults (no-op). */
     ApplyGameStyle();
+    Realistic_Begin();
 
     /* Clear per-match game state */
     _currentScorer = 0;

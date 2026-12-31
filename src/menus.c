@@ -2638,7 +2638,7 @@ void GameplayStyle_Set(int style, int persist)
         _gDosView = (g_arcadeOpts->view_style == VIEW_STYLE_DOS) ||
                     (g_arcadeOpts->view_style == VIEW_STYLE_AUTO && _gDosGameplay);
         if (persist) {
-            g_arcadeOpts->dos_gameplay = _gGameplayStyle;
+            g_arcadeOpts->dos_gameplay = _gameplayStyleOption;
             if (g_arcadeIniPath)
                 Settings_Save(g_arcadeOpts, g_arcadeIniPath);
         }
@@ -2654,7 +2654,7 @@ static int s_ownStyle = -1;
 void GameplayStyle_Borrow(int style)
 {
     if (s_ownStyle < 0)
-        s_ownStyle = _gGameplayStyle;
+        s_ownStyle = _gameplayStyleOption;
     GameplayStyle_Set(style, 0);
 }
 
@@ -2672,7 +2672,7 @@ void ChangeGameplayStyle(MenuEntry *entry)
 {
 #ifdef SWOS_SDL_BUILD
     /* The switch, the view and SWOS.ini: GameplayStyle_Set. */
-    GameplayStyle_Set((_gGameplayStyle + 1) % GAMEPLAY_STYLES, 1);
+    GameplayStyle_Set((_gameplayStyleOption + 1) % GAMEPLAY_LOCAL_STYLES, 1);
 #else
     extern void ApplyGameStyle(void);
 

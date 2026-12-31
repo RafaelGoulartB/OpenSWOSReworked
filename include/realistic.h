@@ -1,0 +1,28 @@
+/* Optional, offline outfield rules. Keep the original packed simulation structs intact. */
+#ifndef SWOS_REALISTIC_H
+#define SWOS_REALISTIC_H
+#include "game_types.h"
+
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+int Realistic_Training(int test);
+void Realistic_Begin(void);
+void Realistic_Stop(void);
+int Realistic_Live(void);
+#else
+#define Realistic_Begin() ((void)0)
+#define Realistic_Stop() ((void)0)
+#define Realistic_Live() 0
+#endif
+
+void Realistic_Prepare(TeamGeneralInfo *team);
+int Realistic_AI(TeamGeneralInfo *team, Sprite *player);
+enum { REAL_ORIGINAL, REAL_MOVE, REAL_DESTINATION, REAL_RELEASE };
+int Realistic_Control(TeamGeneralInfo *team, Sprite *player);
+void Realistic_OffBall(TeamGeneralInfo *team, Sprite *player);
+void Realistic_Motion(TeamGeneralInfo *team, Sprite *player, int32_t *dx, int32_t *dy);
+void Realistic_Separate(void);
+int Realistic_Slide(TeamGeneralInfo *team, Sprite *player);
+Sprite *Realistic_Owner(void);
+int Realistic_Sprinting(const Sprite *player);
+
+#endif

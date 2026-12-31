@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenSWOS · Treino de posse</title>
+  <link rel="icon" href="data:,">
+  <style>
+    body {
+      margin: 0;
+      display: grid;
+      place-items: center;
+      height: 100vh;
+      height: 100dvh;
+      background: #102333;
+      color: #7cf6c6;
+      font: bold 1rem monospace;
+      overflow: hidden;
+    }
+    canvas {
+      width: min(100vw, 125.874vh) !important;
+      width: min(100vw, 125.874dvh) !important;
+      height: auto !important;
+      image-rendering: pixelated;
+      outline: none;
+    }
+    #status { position: absolute; text-align: center; }
+    #padHelp { position: absolute; top: 2rem; padding: .8rem; text-align: center; background: #102333; }
+    #padHelp a { color: #ffda60; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" width="360" height="286" tabindex="0" aria-label="Treino de posse do OpenSWOS"></canvas>
+  <div id="status" role="status">Carregando treino…</div>
+  <div id="padHelp" hidden>
+    O navegador bloqueou o acesso ao controle.
+    <a href="index.html" download="OpenSWOS-Treino.html">Baixe o treino e abra o arquivo no navegador</a>
+    ou use o teclado.
+    <button type="button" onclick="this.parentNode.hidden=true">Fechar</button>
+  </div>
+  <script>
+    const field = document.getElementById('canvas');
+    const label = document.getElementById('status');
+    function loadError() {
+      label.hidden = false;
+      label.textContent = 'Não foi possível iniciar o treino. Recarregue a página.';
+    }
+    var Module = {
+      canvas: field,
+      onRuntimeInitialized() {
+        field.focus();
+        label.hidden = true;
+        const padHelp = document.getElementById('padHelp');
+        try { padHelp.hidden = !!navigator.getGamepads?.(); }
+        catch (error) { padHelp.hidden = false; }
+        if (location.protocol === 'file:') padHelp.querySelector('a').replaceWith('Tente outro navegador');
+      },
+      onAbort: loadError
+    };
+    window.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (['Tab', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.code))
+        event.preventDefault();
+      if (event.code === 'KeyF' && !event.repeat && document.fullscreenEnabled) {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen();
+      }
+    });
+    window.addEventListener('error', event => {
+      if (event.target instanceof HTMLScriptElement) loadError();
+    }, true);
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

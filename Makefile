@@ -106,6 +106,19 @@ ifdef WASM
 TARGET_NAME := SWOS.html
 BUILD_OS    := emscripten
 BUILD_ARCH  := wasm
+# make WASM=1 TRAINING=1 builds only the standalone possession drill.
+ifdef TRAINING
+TARGET_NAME := index.html
+BUILD_ARCH  := wasm-training
+NETPLAY     := 0
+SHADERCC    := 0
+else ifdef LOCAL_MATCH
+# Full offline game. The browser reads a setup folder selected by the player.
+TARGET_NAME := index.html
+BUILD_ARCH  := wasm-match
+NETPLAY     := 0
+SHADERCC    := 0
+endif
 # PLAYER=1: the recordings player for the server's /playback/ page -- the same game,
 # its own page (wasm/player.html) and objects, and no netplay (docs/PLAYBACK.md).
 ifdef PLAYER
@@ -171,6 +184,10 @@ BINDIR := bin
 ifdef WASM
 ifdef PLAYER
 OUTDIR := dist/playback
+else ifdef TRAINING
+OUTDIR := dist/training
+else ifdef LOCAL_MATCH
+OUTDIR := dist/match
 else
 OUTDIR := dist/web
 endif
@@ -617,10 +634,28 @@ WASM_DATA_DIRS := data grafs grafs_aga grafs_dos grafs_jag sound data_json mods
 # native ran 8bpp. grafs_aga is currently a complete superset, so grafs/ is only
 # the safety net — droppable later if the ~268K matters for download size.
 ifdef WASM
+ifdef TRAINING
+# No saves, game data or network client are needed for this entry point.
+CFLAGS += -DSWOS_TRAINING_WEB -g0
+WASM_LINK_DEPS := wasm/training.html
+LDFLAGS += -O2 -sSINGLE_FILE=1 -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 -sSTACK_SIZE=1048576 \
+           -sEMULATE_FUNCTION_POINTER_CASTS=1 -sALLOW_MEMORY_GROWTH=1 \
+           -sINITIAL_MEMORY=134217728 -sENVIRONMENT=web --shell-file wasm/training.html
+else
 ifdef PLAYER
 WASM_SHELL := wasm/player.html
 else
 WASM_SHELL := wasm/shell.html
+endif
+ifdef LOCAL_MATCH
+# Only the engine's own files go in the page, never the host's installed data.
+WASM_DATA_DIRS :=
+MATCH_FILES := data_json/menus data_json/competitions data_json/translations data_json/tactics \
+               data_json/zones data_json/career_params.json grafs/LOADER76.RAW grafs_aga/LOADER76.RAW \
+               data/CREDITS.txt data/credits_icons.bmp
+CFLAGS += -g0
+LDFLAGS += -O2 -sSINGLE_FILE=1 -sENVIRONMENT=web -sSTACK_SIZE=4194304 \
+           --pre-js wasm/local_match.js $(foreach f,$(MATCH_FILES),--embed-file bin/$(f)@/$(f))
 endif
 # EMULATE_FUNCTION_POINTER_CASTS: SWOS's menu system stores void(void) callbacks
 # (e.g. FriendlyMenu) in void(MenuEntry*) fields and invokes them through void*
@@ -642,6 +677,9 @@ LDFLAGS += -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 \
 # worldgen-cache/ -- both went out in the 2026-12-01 web deploy (SWOS.data 138 MB) until this.)
 # Re-link when the pre-js or shell HTML changes (both embedded at link time).
 WASM_LINK_DEPS := wasm/pre.js $(WASM_SHELL)
+ifdef LOCAL_MATCH
+WASM_LINK_DEPS += wasm/local_match.js
+endif
 # The --preload-file dirs are baked into SWOS.data AT LINK TIME, but nothing above
 # makes them a prerequisite — so editing/adding a data file and re-running
 # `make WASM=1` relinked nothing and silently shipped the OLD SWOS.data. (Hit for
@@ -653,6 +691,7 @@ WASM_PRELOAD_FILES := $(wildcard $(foreach r,bin $(SWOS_ASSETS),\
                                  $(r)/data_json/*.json $(r)/data_json/*/*.json \
                                  $(r)/data_json/*/*/*.json))
 WASM_LINK_DEPS += $(WASM_PRELOAD_FILES)
+endif
 endif
 
 LDLIBS  := $(SDL2_LIBS) -lm

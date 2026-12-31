@@ -62,6 +62,7 @@ static const char version[] __attribute__((used)) = VERSTAG;
 #include "tweaks.h"             /* Tweaks_Set: [tweaks] */
 #include "save_format_json.h"   /* DataJson_SelfTest */
 #include "dos_mode.h"   /* gDosGraphics/gDosGameplay — defined in dos_graphics.c */
+#include "realistic.h"
 #include "touch_controls.h"   /* TouchControls_SetMode: [input] touch_controls */
 #include "display.h"    /* _screen_width, WIDESCREEN_WIDTH, SCREEN_WIDTH */
 #include "replay_test.h"        /* --replay-test: recorded-game regression rig */
@@ -239,11 +240,14 @@ static void print_usage(const char *argv0)
         "  --dos-graphics=<on|off>   Render the DOS-version graphics (bin/grafs_dos)\n"
         "                            instead of the Amiga graphics. Default: off.\n"
         "                            PC-only extra; the Amiga look is the default.\n"
-        "  --gameplay=<amiga|dos|xbox|amiga60|moon>  The gameplay style ([gameplay]\n"
+        "  --gameplay=<amiga|dos|xbox|amiga60|moon|realistic>  The gameplay style ([gameplay]\n"
         "                            style): the Amiga's (50 Hz), the DOS version's (70 Hz),\n"
         "                            or one of SWOS 2020's: XBOX (60 Hz, the Amiga's ball\n"
         "                            physics, the DOS goalkeepers), AMIGA60 (the Amiga's\n"
         "                            game at 60 Hz) or MOON (the Amiga's, a moon's gravity).\n"
+        "                            REALISTIC uses 50 Hz and new offline outfield rules.\n"
+        "  --realistic-training      Play a 4v3 possession drill without the original data.\n"
+        "  --realistic-selftest      Check the offline movement, receiving and marking rules.\n"
         "  --dos-gameplay=<on|off>   Use the DOS version's gameplay tuning: a 70 Hz\n"
         "                            game tick (movement scaled 41/64 so it doesn't\n"
         "                            play faster), plus the DOS goalkeeper reach and\n"
@@ -734,6 +738,9 @@ static void std_early_lines(void) {}
 
 int main(int argc, char **argv)
 {
+#ifdef SWOS_TRAINING_WEB
+    return Realistic_Training(0);
+#endif
 #ifdef __amigaos4__
     /* Everything the start-up says before SWOS.log is opened below (the player's folder, SWOS.ini's
      * path ...) would land on the Shell. On OS4 the log's place is known at once -- PROGDIR:userdata
@@ -752,6 +759,11 @@ int main(int argc, char **argv)
     }
 #endif
     std_streams();
+#ifndef SWOS_DET_PROBE
+    if (argc == 2 && (!strcmp(argv[1], "--realistic-training") || !strcmp(argv[1], "--realistic-selftest"))) {
+        return Realistic_Training(!strcmp(argv[1], "--realistic-selftest"));
+    }
+#endif
     note_self(argv);                    /* (Main_Relaunch: the mods screen's restart) */
     /* Line-buffer stdout. Every self-test and harness in here reports progress
      * as it goes, and stdout to a FILE or a PIPE is block buffered -- so a run
@@ -1070,8 +1082,9 @@ int main(int argc, char **argv)
             else if (strcmp(v, "xbox") == 0)  opts.dos_gameplay = GAMEPLAY_XBOX;
             else if (strcmp(v, "amiga60") == 0) opts.dos_gameplay = GAMEPLAY_AMIGA60;
             else if (strcmp(v, "moon") == 0)  opts.dos_gameplay = GAMEPLAY_MOON;
+            else if (strcmp(v, "realistic") == 0) opts.dos_gameplay = GAMEPLAY_REALISTIC;
             else {
-                fprintf(stderr, "Invalid --gameplay value '%s' (expected amiga|dos|xbox|amiga60|moon)\n", v);
+                fprintf(stderr, "Invalid --gameplay value '%s' (expected amiga|dos|xbox|amiga60|moon|realistic)\n", v);
                 return 1;
             }
         } else if ((v = match_kv(a, "dos-gameplay")) != NULL) {
@@ -1762,7 +1775,9 @@ int main(int argc, char **argv)
       _gOriginalFireHoldLockout = opts.fire_hold_lockout; }
     /* And say which style is actually in force, so "it ran in Amiga mode" is
      * something a tester can read off rather than infer from feel. */
-    fprintf(stderr, "[gameplay] %s\n", _gGameplayStyle == GAMEPLAY_DOS
+    fprintf(stderr, "[gameplay] %s\n", _gameplayStyleOption == GAMEPLAY_REALISTIC
+            ? "REALISTIC (50 Hz, offline only, AMIGA online)"
+            : _gGameplayStyle == GAMEPLAY_DOS
             ? "DOS (70fps physics and timers, DOS formations)"
             : _gGameplayStyle == GAMEPLAY_XBOX
             ? "XBOX (SWOS 2020's: 60fps, Amiga ball physics, DOS goalkeepers)"

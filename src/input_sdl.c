@@ -2069,6 +2069,32 @@ static void read_device_state(int d,
     }
 }
 
+/* Single-player drills have no pad assignment screen. Read the first pad
+ * being used, including a device connected after the game was opened.
+ * -1 means no device, 0 means connected and at rest. */
+int InputSDL_AnyPadControls(void)
+{
+    int state = -1;
+    for (int d = 0; d < INPUTSDL_MAX_DEVICES; d++) {
+        if (!dev_open(d)) continue;
+        int up = 0, down = 0, left = 0, right = 0, fire = 0;
+        read_device_state(d, &up, &down, &left, &right, &fire, NULL);
+        /* Raw adapters normally use any button for fire. In the drill the
+         * other buttons have their own commands, even on generic web pads. */
+        fire = dev_button(d, 0) || dev_button(d, 1);
+        if (s_dev_gc[d]) {
+            up |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_UP);
+            down |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+            left |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+            right |= dev_button(d, SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+        }
+        state = (up ? MATCH_UP : 0) | (down ? MATCH_DOWN : 0) | (left ? MATCH_LEFT : 0) |
+                (right ? MATCH_RIGHT : 0) | (fire ? MATCH_FIRE : 0);
+        if (state) break;
+    }
+    return state;
+}
+
 /* The same for player `slot` (0 or 1): whichever device that player has. */
 static void read_pad_state(int slot,
                            int *_up, int *_down, int *left, int *right,

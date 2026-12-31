@@ -4,6 +4,7 @@
  * SWOS DOS Reversed by Zlatko Karakaš (https://github.com/zlatkok)
  */
 #include "player_anim.h"
+#include "realistic.h"
 #include "game_types.h"
 #include "sprites.h"     /* Sprite_AnimVisible — animation follows the RENDER view */
 
@@ -231,6 +232,7 @@ void MovePlayers(void)
         setNextPlayerFrame(s);
         movePlayer(s);
     }
+    if (Realistic_Live()) Realistic_Separate();
 }
 
 /* ================================================================

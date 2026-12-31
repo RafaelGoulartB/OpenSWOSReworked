@@ -1,0 +1,579 @@
+/* Standalone midfield drill. Synthetic teams and a schematic pitch let the
+ * exact same match loop inputs, physics and player logic run without data files. */
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+#include "realistic.h"
+#include "ball_physics.h"
+#include "dos_mode.h"
+#include "game_init.h"
+#include "match_step.h"
+#include "player_anim.h"
+#include "player_positioning.h"
+#include "match_setup.h"
+#include "tactics_data.h"
+#include "team_control.h"
+#include "mod_micro.h"
+#include <stdio.h>
+#include <string.h>
+#include <SDL.h>
+#ifdef SWOS_WASM_BUILD
+#include <emscripten.h>
+#endif
+
+extern uint16_t _frameCount, _lastFrameTicks, _topTeamPlayerNo, _bottomTeamPlayerNo;
+extern uint16_t _teamPlayingUp, _gameStatePl, _trainingGame, _currentGameTick, _currentTick;
+extern TeamGame *_topTeamPtr, *_bottomTeamPtr;
+extern TeamGeneralInfo _topTeamData, _bottomTeamData;
+extern Sprite _ballSprite;
+extern AnimTable _playerNormalStandingAnimTable;
+extern int InputSDL_Init(void);
+extern void InputSDL_Shutdown(void);
+extern void InputSDL_HandleEvent(const SDL_Event *event);
+extern int InputSDL_AnyPadControls(void);
+
+static TeamGame squads[2];
+static TeamGeneralInfo *const teams[2] = {&_topTeamData, &_bottomTeamData};
+enum { Left = 166, Right = 506, Top = 339, Bottom = 559 };
+static void place(Sprite *p, int x, int y)
+{
+    p->x.raw = p->y.raw = p->deltaX.raw = p->deltaY.raw = 0;
+    p->destX = p->x.s.i = x;
+    p->destY = p->y.s.i = y;
+}
+
+static void startDrill(int pressure)
+{
+    /* A diamond and three defenders. In unused slots players stay sent off. */
+    static const int pos[2][4][2] = {{{234, 449}, {332, 389}, {332, 509}, {434, 449}},
+                                     {{302, 460}, {360, 405}, {397, 507}}};
+    static const uint8_t anchors[2][4] = {{0x47, 0x76, 0x79, 0xa7}, {0x68, 0x96, 0x99}};
+    _topTeamPtr = &squads[0];
+    _bottomTeamPtr = &squads[1];
+    _teamPlayingUp = _topTeamPlayerNo = _trainingGame = _lastFrameTicks = 1;
+    _bottomTeamPlayerNo = _currentTick = _currentGameTick = _frameCount = 0;
+    MatchStep_Reset();
+    MatchStep_ResetControls();
+    memset(&_topTeamData, 0, sizeof _topTeamData);
+    memset(&_bottomTeamData, 0, sizeof _bottomTeamData);
+    InitTeamsData();
+    for (int t = 0; t < 2; t++) {
+        TeamGeneralInfo *team = teams[t];
+        team->tactics = 12 + t;
+        team->ballInPlay = team->ballOutOfPlay = 1;
+        for (int i = 0; i < 11; i++) {
+            Sprite *p = team->spritesTable[i];
+            *p = (Sprite){.playerOrdinal = i + 1,
+                          .teamNumber = t + 1,
+                          .onScreen = 1,
+                          .direction = t ? 6 : 2,
+                          .imageIndex = -1};
+            squads[t].players[i] = (PlayerInfo){.position = i ? 3 : 0,
+                                                .passing = 5,
+                                                .ballControl = 5,
+                                                .speed = 4,
+                                                .tackling = 4,
+                                                .shooting = 4,
+                                                .goalieSkill = 4};
+            if (i == 0 || i > (t ? (pressure ? 3 : 0) : 4)) {
+                p->sentAway = 1;
+                place(p, -20, 449);
+            } else {
+                place(p, pos[t][i - 1][0], pos[t][i - 1][1]);
+                PlayerPositions *slot = &_teamTacticsTable[team->tactics]->positions[i - 1];
+                memset(slot, t ? 0xef - anchors[t][i - 1] : anchors[t][i - 1], sizeof *slot);
+            }
+            SetPlayerAnimationTable(&_playerNormalStandingAnimTable, p);
+        }
+    }
+    _ballSprite = (Sprite){.direction = -1, .frameDelay = 5, .imageIndex = -1, .cycleFramesTimer = 1};
+    place(&_ballSprite, 237, 449);
+    UpdateBall();
+}
+
+static void tick(int keys)
+{
+    MatchPlayerInput in[2] = {{.controls = keys}, {0}};
+    MatchStep_AdvanceClock();
+    MatchStep_ApplyInput(in, -1);
+    _frameCount++;
+    UpdateAndApplyTeamControls();
+    UpdateBall();
+    MovePlayers();
+}
+
+static void play(int frames, int keys)
+{
+    while (frames-- > 0)
+        tick(keys);
+}
+
+/* Exercise the game input path, including alternate-team polling and the
+ * distinction between a tapped pass and a held shot. */
+static int selftest(void)
+{
+    int failures = 0;
+#define CHECK(test)                                                                                            \
+    do {                                                                                                       \
+        if (!(test)) {                                                                                         \
+            fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #test);                                            \
+            failures++;                                                                                        \
+        }                                                                                                      \
+    } while (0)
+    startDrill(0);
+    Sprite *p = _topTeamData.spritesTable[1], *q = _bottomTeamData.spritesTable[1];
+    CHECK(Realistic_Live());
+    play(100, 0);
+    CHECK(Realistic_Owner() == p && _ballSprite.speed == 0 && p->x.s.i == 234);
+    play(2, MATCH_RIGHT);
+    int first = p->deltaX.raw;
+    play(32, MATCH_RIGHT);
+    int normal = p->deltaX.raw;
+    CHECK(first > 0 && first < normal && normal < 70000);
+    play(2, 0);
+    CHECK(p->deltaX.raw > 0 && p->deltaX.raw < normal);
+    play(20, 0);
+    CHECK(!p->deltaX.raw && _ballSprite.speed == 0 && Realistic_Owner() == p);
+    play(2, MATCH_RIGHT);
+    play(2, 0);
+    play(40, MATCH_RIGHT);
+    CHECK(Realistic_Sprinting(p) && p->deltaX.raw > normal && Realistic_Owner() == p);
+    play(2, MATCH_LEFT);
+    CHECK(p->deltaX.raw > 0 && !Realistic_Sprinting(p));
+    /* A long run costs pace. Resting brings the next burst back. */
+    startDrill(0);
+    play(10, 0);
+    play(2, MATCH_RIGHT);
+    play(2, 0);
+    play(40, MATCH_RIGHT);
+    int fresh = p->deltaX.raw, sprintSpeed = p->speed;
+    play(156, MATCH_RIGHT);
+    CHECK(Realistic_Owner() == p && p->deltaX.raw < fresh && p->deltaX.raw > normal);
+    play(100, 0);
+    play(2, MATCH_LEFT);
+    play(2, 0);
+    play(40, MATCH_LEFT);
+    CHECK(Realistic_Sprinting(p) && p->speed == sprintSpeed);
+
+    /* The receiver must finish closing the gap on a weak pass. */
+    startDrill(0);
+    _topTeamData.passingBall = _topTeamData.passingToPlayer = 1;
+    _topTeamData.passToPlayerPtr = p;
+    place(&_ballSprite, p->x.s.i + 7, p->y.s.i);
+    play(16, 0);
+    CHECK(Realistic_Owner() == p);
+    startDrill(0);
+    play(10, 0);
+    play(2, MATCH_UP | MATCH_RIGHT | MATCH_FIRE);
+    play(2, MATCH_UP | MATCH_RIGHT);
+    CHECK(!Realistic_Owner() && _ballSprite.speed > 1400 &&
+          _topTeamData.passToPlayerPtr == _topTeamData.spritesTable[2]);
+    play(70, 0);
+    CHECK(Realistic_Owner() == _topTeamData.spritesTable[2]);
+    startDrill(1);
+    Sprite *cover = _bottomTeamData.spritesTable[2];
+    play(54, 0);
+    CHECK(Realistic_Owner() == p && q->x.s.i > p->x.s.i + 8);
+    CHECK(cover->destY == _ballSprite.y.s.i + 45);
+    int when = 54;
+    while (when < 250 && Realistic_Owner() == p) {
+        tick(0);
+        when++;
+    }
+    printf("First challenge after %.2fs, marker (%d,%d), ball (%d,%d)\n", when / 50., q->x.s.i, q->y.s.i,
+           _ballSprite.x.s.i, _ballSprite.y.s.i);
+    CHECK(Realistic_Owner() == q && when > 75 && when < 250);
+    startDrill(1);
+    play(4, 0);
+    place(q, p->x.s.i - 4, p->y.s.i);
+    CHECK(!Realistic_Slide(&_bottomTeamData, q));
+    Realistic_Separate();
+    CHECK(q->x.s.i <= p->x.s.i - 7 && Realistic_Owner() == p);
+    place(q, p->x.s.i + 7, p->y.s.i);
+    CHECK(Realistic_Slide(&_bottomTeamData, q) && !Realistic_Owner());
+    startDrill(0);
+    _ballSprite.speed = 2200;
+    _ballSprite.direction = 6;
+    _ballSprite.destX = 90;
+    squads[0].players[1].ballControl = 0;
+    tick(MATCH_RIGHT);
+    CHECK(!Realistic_Owner() && _ballSprite.speed > 0 && _ballSprite.speed < 1600);
+    startDrill(0);
+    play(10, 0);
+    play(12, MATCH_FIRE);
+    CHECK(!Realistic_Owner() && _ballSprite.speed > 1400 && _ballSprite.deltaZ.raw > 0);
+    Realistic_Stop();
+    CHECK(!Realistic_Owner());
+    /* A second tap before the pass arrives is for the receiver. */
+    startDrill(0);
+    play(10, 0);
+    play(2, MATCH_UP | MATCH_RIGHT | MATCH_FIRE);
+    play(2, MATCH_UP | MATCH_RIGHT);
+    Sprite *target = _topTeamData.spritesTable[2];
+    int wait = 0;
+    while (target->ballDistance > 24 * 24 && wait++ < 60)
+        tick(0);
+    CHECK(wait < 60 && !Realistic_Owner());
+    play(2, MATCH_DOWN | MATCH_FIRE);
+    play(2, MATCH_DOWN);
+    play(8, 0);
+    CHECK(_topTeamData.passingKickingPlayer == target && _ballSprite.deltaY.raw > 0);
+
+    /* The marker must also get around an unresponsive player's back. */
+    startDrill(1);
+    p->direction = 6;
+    place(&_ballSprite, p->x.s.i - 3, p->y.s.i);
+    play(40, 0);
+    CHECK(Realistic_Owner() == p);
+    int back = 40;
+    while (back < 300 && Realistic_Owner() == p) {
+        tick(0);
+        back++;
+    }
+    printf("Shielded reception: %d frames, marker (%d,%d), ball (%d,%d)\n", back, q->x.s.i, q->y.s.i,
+           _ballSprite.x.s.i, _ballSprite.y.s.i);
+    CHECK(back < 300 && Realistic_Owner() == q);
+
+    /* Repeated open-play sequences, both CPU sides with all 22 players.
+     * Stop before a restart would require the menus, commentary or artwork. */
+    int frames = 0, releases = 0, regains = 0;
+    for (int round = 0; round < 24; round++) {
+        startDrill(1);
+        for (int t = 0; t < 2; t++) {
+            TeamGeneralInfo *team = teams[t];
+            team->playerNumber = 0;
+            team->tactics = (round + t) % 12;
+            for (int j = 0; j < 11; j++) {
+                Sprite *pl = team->spritesTable[j];
+                pl->sentAway = 0;
+                SetPlayerWithNoBallDestination(pl, team, 336, 449);
+                place(pl, pl->destX, pl->destY);
+            }
+        }
+        Sprite *kick = teams[round % 2]->spritesTable[7];
+        place(kick, 336, 449);
+        place(&_ballSprite, 336, 449);
+        int lastSide = 0;
+        for (int i = 0; i < 1200; i++) {
+            Sprite *before = Realistic_Owner();
+            tick(0);
+            frames++;
+            Sprite *after = Realistic_Owner();
+            if (before && !after && _ballSprite.speed > 1200) releases++;
+            if (after && lastSide && lastSide != after->teamNumber) regains++;
+            if (after) {
+                lastSide = after->teamNumber;
+                CHECK(teams[lastSide - 1]->controlledPlayer == after);
+                CHECK(teams[lastSide - 1]->playerHasBall);
+            }
+            CHECK(!teams[0]->wonTheBallTimer && !teams[1]->wonTheBallTimer);
+            if (_gameStatePl != ST_GAME_IN_PROGRESS || _ballSprite.x.s.i < 95 || _ballSprite.x.s.i > 575 ||
+                _ballSprite.y.s.i < 240 || _ballSprite.y.s.i > 660)
+                break;
+        }
+        StopAllPlayers();
+        CHECK(!Realistic_Owner());
+    }
+    printf("11v11: %d frames, %d releases, %d changes of possession\n", frames, releases, regains);
+    CHECK(frames >= 3000 && releases > 0 && regains > 0);
+
+    /* Same input, opposite approaches. Keep the receiver still so that the
+     * outcome depends on which side of his body the ball is on. */
+    for (int rear = 0; rear <= 1; rear++) {
+        startDrill(1);
+        place(q, 300, 449);
+        place(p, rear ? 280 : 320, 449);
+        place(&_ballSprite, 303, 449);
+        q->direction = 2;
+        play(2, 0);
+        CHECK(Realistic_Owner() == q);
+        _bottomTeamData.resetControls = 1;
+        int fouls = _topTeamData.teamStatsPtr->foulsConceded;
+        tick((rear ? MATCH_RIGHT : MATCH_LEFT) | MATCH_FIRE);
+        CHECK(p->playerState == PL_TACKLING);
+        for (int i = 0; i < 30 && Realistic_Live() && Realistic_Owner() == q; i++)
+            tick(0);
+        CHECK(!Realistic_Owner());
+        CHECK(_topTeamData.teamStatsPtr->foulsConceded == fouls + rear);
+        CHECK(rear ? !Realistic_Live() : _ballSprite.speed > 0);
+    }
+
+    Gameplay_SetStyle(GAMEPLAY_AMIGA);
+    startDrill(0);
+    CHECK(!Realistic_Live());
+    printf("REALISTIC %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+    return failures != 0;
+#undef CHECK
+}
+
+/* Standalone viewer. One logical pixel is one pitch unit. */
+static SDL_Renderer *renderer;
+enum { Ink = 0x102333, White = 0xf4faf5, Gold = 0xffda60, Mint = 0x7cf6c6 };
+static void color(int rgb) { SDL_SetRenderDrawColor(renderer, rgb >> 16, rgb >> 8, rgb, 255); }
+static void box(int x, int y, int w, int h, int rgb)
+{
+    SDL_Rect rect = {x, y, w, h};
+    color(rgb);
+    SDL_RenderFillRect(renderer, &rect);
+}
+static void pixel(void *ctx, int32_t x, int32_t y, int32_t ink)
+{
+    color(ink ? *(int *)ctx : Ink);
+    SDL_RenderDrawPoint(renderer, x, y);
+}
+static void text(int x, int y, const char *str, int rgb) { Micro_Text(x, y, str, pixel, &rgb); }
+static void drawPlayer(const Sprite *p, int selected)
+{
+    int x = p->x.s.i - Left + 10, y = p->y.s.i - Top + 29;
+    int blue = p->teamNumber == 1;
+    int shirt = blue ? 0x40bfff : 0xff634c, trim = blue ? 0x144fbd : 0xb52a37;
+    int skin = p->playerOrdinal & 1 ? 0xb56843 : 0xffc090;
+    int stride = (p->deltaX.raw || p->deltaY.raw) ? ((_frameCount / 6) % 2 ? 1 : -1) : 0;
+    int facing = (p->direction >= 1 && p->direction <= 3) - (p->direction >= 5);
+    box(x - 4, y - 1, 11, 3, 0x175a45);
+    if (p->playerState != PL_NORMAL) {
+        box(x - 6, y - 3, 6, 4, White);
+        box(x, y - 3, 6, 4, shirt);
+        box(x + 6, y - 3, 3, 3, skin);
+    } else {
+        box(x - 3, y - 4, 2, 4, White);
+        box(x + 1, y - 4, 2, 4, White);
+        box(x - 3 + stride, y - 1, 3, 2, Ink);
+        box(x + 1 - stride, y - 1, 3, 2, Ink);
+        box(x - 3, y - 6, 6, 3, blue ? 0x1c3762 : White);
+        box(x - 4, y - 10, 8, 5, trim);
+        box(x - 3, y - 10, 6, 4, shirt);
+        box(x - 5, y - 8 + stride, 2, 3, skin);
+        box(x + 3, y - 8 - stride, 2, 3, skin);
+        box(x - 2, y - 14, 4, 5, skin);
+        box(x - 2 + facing, y - 12, 4, 2, skin);
+        box(x - 2, y - 15, 4, p->direction == 0 ? 5 : 2, Ink);
+        box(x - 3, y - 14, 6, 2, Ink);
+    }
+    if (selected) {
+        int c = Realistic_Sprinting(p) ? Mint : Gold;
+        for (int j = 0; j < 5; j++)
+            box(x - 4 + j, y - 23 + j, 9 - 2 * j, 1, c);
+    }
+}
+static void drawDrill(int pressure, int count, int best, const char *status, int hasPad)
+{
+    char label[80];
+    color(Ink);
+    SDL_RenderClear(renderer);
+    for (int i = 0; i < 10; i++)
+        box(10 + i * 34, 29, 34, 220, i % 2 ? 0x26855a : 0x298d60);
+    color(0x97d9a9);
+    SDL_Rect pitch = {10, 29, 341, 221};
+    SDL_RenderDrawRect(renderer, &pitch);
+    SDL_RenderDrawLine(renderer, 180, 29, 180, 249);
+    for (int i = 0; i <= 40; i++) {
+        int j = (int)(SDL_sqrt(1600 - i * i) + 0.5);
+        for (int a = -1; a <= 1; a += 2)
+            for (int b = -1; b <= 1; b += 2) {
+                SDL_RenderDrawPoint(renderer, 180 + a * i, 139 + b * j);
+                SDL_RenderDrawPoint(renderer, 180 + a * j, 139 + b * i);
+            }
+    }
+    box(179, 138, 3, 3, 0x97d9a9);
+    for (int t = 0; t < 2; t++)
+        for (int i = 1; i < 11; i++) {
+            Sprite *p = teams[t]->spritesTable[i];
+            if (!p->sentAway)
+                drawPlayer(p, !t && p == (teams[t]->passingToPlayer ? teams[t]->passToPlayerPtr
+                                                                    : teams[t]->controlledPlayer));
+        }
+    int bx = _ballSprite.x.s.i - Left + 10, by = _ballSprite.y.s.i - Top + 29;
+    box(bx - 2, by, 6, 2, 0x184536);
+    by -= _ballSprite.z.s.i + 2;
+    box(bx - 3, by - 2, 7, 5, Ink);
+    box(bx - 2, by - 3, 5, 7, Ink);
+    box(bx - 2, by - 1, 5, 3, White);
+    box(bx - 1, by - 2, 3, 5, White);
+    box(bx + 1, by, 1, 2, Ink);
+    text(10, 11, pressure ? "REALISTIC  /  4 X 3" : "REALISTIC  /  LIVRE", Mint);
+    text(180 - Micro_Width(status) / 2, 11, status, Gold);
+    snprintf(label, sizeof label, "PASSES  %02d    MELHOR  %02d", count, best);
+    text(350 - Micro_Width(label), 11, label, White);
+    if (hasPad) {
+        text(10, 259, "CONTROLE OK    ANALOGICO OU DIRECIONAL    A OU B   PASSE OU CHUTE", White);
+        text(10, 271, "Y   MARCACAO      X   REINICIAR      START   PAUSA      2 TOQUES   ARRANCAR", Mint);
+    } else {
+        text(10, 259, "SETAS OU WASD   MOVER     2 TOQUES   ARRANCAR     ESPACO   PASSE OU CHUTE", White);
+#ifdef SWOS_WASM_BUILD
+        text(10, 271, "TAB   MARCACAO     R   REINICIAR     P   PAUSA     CONTROLE   APERTE A", Mint);
+#else
+        text(10, 271, "TAB   MARCACAO      R   REINICIAR      P   PAUSA      ESC   SAIR", Mint);
+#endif
+    }
+    SDL_RenderPresent(renderer);
+}
+
+static int controls(void)
+{
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    return ((k[SDL_SCANCODE_UP] || k[SDL_SCANCODE_W]) ? MATCH_UP : 0) |
+           ((k[SDL_SCANCODE_DOWN] || k[SDL_SCANCODE_S]) ? MATCH_DOWN : 0) |
+           ((k[SDL_SCANCODE_LEFT] || k[SDL_SCANCODE_A]) ? MATCH_LEFT : 0) |
+           ((k[SDL_SCANCODE_RIGHT] || k[SDL_SCANCODE_D]) ? MATCH_RIGHT : 0) |
+           ((k[SDL_SCANCODE_SPACE] || k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RETURN]) ? MATCH_FIRE : 0);
+}
+
+/* Latch short button presses just like keystrokes. Held actions and the
+ * stick are sampled independently at each simulation step. */
+static SDL_Keycode drillButton(Uint8 button)
+{
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_A:
+    case SDL_CONTROLLER_BUTTON_B: return SDLK_SPACE;
+    case SDL_CONTROLLER_BUTTON_START: return SDLK_p;
+    case SDL_CONTROLLER_BUTTON_X: return SDLK_r;
+    case SDL_CONTROLLER_BUTTON_Y: return SDLK_TAB;
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return SDLK_UP;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return SDLK_DOWN;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return SDLK_LEFT;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return SDLK_RIGHT;
+    default: return SDLK_UNKNOWN;
+    }
+}
+
+static void drill(void)
+{
+    int pressure = 1, paused = 0, ended = 0, ready = 1, count = 0, best[2] = {0};
+    int pending = 0, lastPad = -1;
+    Sprite *passer = NULL;
+    startDrill(pressure);
+    tick(0);
+    Uint32 next = SDL_GetTicks();
+    for (;;) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) return;
+            if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_MINIMIZED) paused = 1;
+#ifdef SWOS_WASM_BUILD
+            if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && !ready)
+                paused = 1;
+#endif
+            if (e.type == SDL_JOYDEVICEADDED || e.type == SDL_JOYDEVICEREMOVED) {
+                InputSDL_HandleEvent(&e);
+                continue;
+            }
+            SDL_Keycode k;
+            if (e.type == SDL_CONTROLLERBUTTONDOWN)
+                k = drillButton(e.cbutton.button);
+            else if (e.type == SDL_JOYBUTTONDOWN && !SDL_GameControllerFromInstanceID(e.jbutton.which))
+                k = drillButton(e.jbutton.button == 9 ? SDL_CONTROLLER_BUTTON_START : e.jbutton.button);
+            else if (e.type == SDL_KEYDOWN && !e.key.repeat)
+                k = e.key.keysym.sym;
+            else
+                continue;
+            if (k == SDLK_UNKNOWN) continue;
+#ifdef SWOS_WASM_BUILD
+            if (k == SDLK_ESCAPE || k == SDLK_f) continue;
+#else
+            if (k == SDLK_ESCAPE) return;
+#endif
+            if (k == SDLK_TAB || k == SDLK_r) {
+                if (k == SDLK_TAB) pressure = !pressure;
+                startDrill(pressure);
+                tick(0);
+                passer = NULL;
+                ready = 1;
+                pending = paused = ended = count = 0;
+            } else if (k == SDLK_p) {
+                paused = !paused;
+            } else if (!paused) {
+                if (k == SDLK_SPACE || k == SDLK_LCTRL || k == SDLK_RETURN) pending |= MATCH_FIRE;
+                if (k == SDLK_UP || k == SDLK_w) pending |= MATCH_UP;
+                if (k == SDLK_DOWN || k == SDLK_s) pending |= MATCH_DOWN;
+                if (k == SDLK_LEFT || k == SDLK_a) pending |= MATCH_LEFT;
+                if (k == SDLK_RIGHT || k == SDLK_d) pending |= MATCH_RIGHT;
+            }
+        }
+        Uint32 now = SDL_GetTicks();
+        if ((Sint32)(now - next) < 0) {
+#ifdef SWOS_WASM_BUILD
+            /* Yield to painting and keyboard events between simulation steps. */
+            emscripten_sleep(next - now);
+#else
+            SDL_Delay(1);
+#endif
+            continue;
+        }
+        next = (now - next > 100 ? now : next) + 20;
+        int pad = InputSDL_AnyPadControls();
+        int hasPad = pad >= 0;
+        if (lastPad >= 0 && !hasPad && !ready && !ended) paused = 1;
+        if (paused || ended) pending = 0;
+        else if (pad > 0) pending |= pad & ~(lastPad > 0 ? lastPad : 0);
+        lastPad = pad;
+        if (pending) ready = 0;
+        if (!paused && !ended && !ready) {
+            tick(controls() | pending | (hasPad ? pad : 0));
+            if (_frameCount & 1) pending = 0; /* player one read it */
+            ended = _gameStatePl != ST_GAME_IN_PROGRESS || _ballSprite.x.s.i < Left ||
+                    _ballSprite.x.s.i > Right || _ballSprite.y.s.i < Top || _ballSprite.y.s.i > Bottom;
+        }
+        Sprite *owner = Realistic_Owner();
+        /* Count a completed blue pass even when the receiver plays it
+         * first time and never spends a frame carrying the ball. */
+        Sprite *kicker = _topTeamData.passingKickingPlayer;
+        if (owner && owner->teamNumber == 2) {
+            count = 0;
+            passer = NULL;
+        } else if (passer && ((owner && owner != passer) || (kicker && kicker != passer))) {
+            if (++count > best[pressure]) best[pressure] = count;
+            passer = NULL;
+        }
+        if (owner)
+            passer = NULL;
+        else if (_topTeamData.passInProgress && kicker)
+            passer = kicker;
+        const char *status = ended                        ? (hasPad ? "X   NOVA JOGADA" : "R   NOVA JOGADA")
+                             : paused                     ? (hasPad ? "START   CONTINUAR" : "P   CONTINUAR")
+                             : ready                      ? (hasPad ? "MOVA PARA INICIAR" : "SETAS PARA INICIAR")
+                             : !owner                     ? "BOLA LIVRE"
+                             : owner->teamNumber == 2     ? "RECUPERE A BOLA"
+                             : Realistic_Sprinting(owner) ? "ARRANCADA"
+                             : owner->isMoving            ? "CONDUCAO"
+                                                          : "DOMINIO";
+        drawDrill(pressure, count, best[pressure], status, hasPad);
+    }
+}
+
+int Realistic_Training(int test)
+{
+    Gameplay_SetStyle(GAMEPLAY_REALISTIC);
+    if (test) return selftest();
+    SDL_Window *w = NULL;
+    if (SDL_Init(SDL_INIT_VIDEO) == 0) {
+#ifdef SWOS_WASM_BUILD
+        /* CSS handles scaling. A software canvas also works without WebGL. */
+        w = SDL_CreateWindow("OpenSWOS  /  Treino de posse", 0, 0, 360, 286, 0);
+        if (w) renderer = SDL_CreateRenderer(w, -1, SDL_RENDERER_SOFTWARE);
+#else
+        w = SDL_CreateWindow("OpenSWOS  /  Treino de posse", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                             1080, 858, SDL_WINDOW_RESIZABLE);
+        if (w) renderer = SDL_CreateRenderer(w, -1, 0);
+#endif
+    }
+    if (renderer) {
+        SDL_RenderSetLogicalSize(renderer, 360, 286);
+        int padsAvailable = 1;
+#ifdef SWOS_WASM_BUILD
+        padsAvailable = EM_ASM_INT({
+            try { return navigator.getGamepads && navigator.getGamepads() ? 1 : 0; }
+            catch (error) { return 0; }
+        });
+#endif
+        if (padsAvailable && SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0)
+            InputSDL_Init();
+        drill();
+        InputSDL_Shutdown();
+        SDL_DestroyRenderer(renderer);
+    } else {
+        fprintf(stderr, "Training: %s\n", SDL_GetError());
+    }
+    if (w) SDL_DestroyWindow(w);
+    SDL_Quit();
+    return renderer ? 0 : 1;
+}
+#endif

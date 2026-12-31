@@ -172,7 +172,8 @@ int _gDosKeepers = 0;
 
 const char *Gameplay_StyleName(int style)
 {
-    return style == GAMEPLAY_DOS ? "DOS" : style == GAMEPLAY_XBOX ? "XBOX"
+    return style == GAMEPLAY_REALISTIC ? "REALISTIC"
+         : style == GAMEPLAY_DOS ? "DOS" : style == GAMEPLAY_XBOX ? "XBOX"
          : style == GAMEPLAY_AMIGA60 ? "AMIGA60" : style == GAMEPLAY_MOON ? "MOON" : "AMIGA";
 }
 
@@ -182,15 +183,17 @@ const char *Gameplay_StyleName(int style)
 void Gameplay_SetStyle(int style)
 {
 #ifndef SWOS_SDL_BUILD
-    if (style == GAMEPLAY_XBOX || style == GAMEPLAY_AMIGA60)
+    if (style == GAMEPLAY_XBOX || style == GAMEPLAY_AMIGA60 || style == GAMEPLAY_REALISTIC)
         style = GAMEPLAY_AMIGA;
 #endif
-    if (style < 0 || style >= GAMEPLAY_STYLES)
+    if (style < 0 || style >= GAMEPLAY_LOCAL_STYLES)
+        style = GAMEPLAY_AMIGA;
+    _gameplayStyleOption = (uint16_t)style;
+    if (style == GAMEPLAY_REALISTIC)
         style = GAMEPLAY_AMIGA;
     _gGameplayStyle = style;
     _gDosGameplay = style == GAMEPLAY_DOS;
     _gDosKeepers = style == GAMEPLAY_DOS || style == GAMEPLAY_XBOX;
-    _gameplayStyleOption = (uint16_t)style;
 }
 
 int DosGameplay_TargetFps(void)

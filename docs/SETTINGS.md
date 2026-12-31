@@ -80,12 +80,14 @@ world=9697            ; the football world: 9697 (Sensible World of Soccer 96/97
                       ; they were made in
 
 [gameplay]
-style=amiga           ; amiga | dos | xbox | amiga60 | moon — the Amiga release (50 FPS);
+style=amiga           ; amiga | dos | xbox | amiga60 | moon | realistic
+                      ; The Amiga release (50 FPS);
                       ; the DOS release (70 FPS physics, timers, formations and its 320x200
                       ; view); or SWOS 2020's XBOX (60 FPS, the Amiga's ball physics and
                       ; view, the DOS goalkeepers; docs/DOS_GAMEPLAY.md section 9), AMIGA
-                      ; (60FPS) or MOON SOCCER (section 10). OPTIONS -> GAMEPLAY sets it;
-                      ; online, a match plays the host's
+                      ; (60FPS) or MOON SOCCER (section 10). REALISTIC is an offline
+                      ; option with 50 Hz physics, controlled touches and defensive cover.
+                      ; Online matches use the host's style, AMIGA for a REALISTIC host.
 
 [graphics]
 clash_kits=true       ; SWOS 2020's GK/REF CLASH KITS (src/clash_kits.c): when either team
@@ -205,7 +207,9 @@ keeps MULTIPLAYER off. Every tweak is off online and in the test rigs.
 --dos-graphics=<on|off>   Render the DOS-version graphics (from bin/grafs_dos)
                           instead of the Amiga graphics. Default: off.
                           PC-only extra; the Amiga look is the default.
---gameplay=<amiga|dos|xbox|amiga60|moon>  The gameplay style, as [gameplay] style.
+--gameplay=<amiga|dos|xbox|amiga60|moon|realistic>  The gameplay style, as [gameplay] style.
+--realistic-training     Launch the standalone possession drill with synthetic teams.
+--realistic-selftest     Check movement, receiving, challenges and defensive positioning.
 --dos-gameplay=<on|off>   DOS gameplay tuning — 70 FPS physics/timer rates
                           instead of the Amiga's 50. Default: off. (--gameplay=dos)
 --dos-dir=<folder>        Folder under bin/ to load the DOS assets from.
@@ -331,6 +335,35 @@ so NORMAL gives back every byte as it was. The game's own code that writes throu
 always did: USER A-F stay copies of the game's 4-4-2. A match played online or by a test rig plays
 the game's own whatever the setting (`TacticsExpert_MatchBegin`). `SWOS_CPU_TACTICS_TEST=1` checks
 the swaps.
+
+**REALISTIC (offline, SDL).** Choose GAME STYLE in OPTIONS → SETTINGS → GAMEPLAY
+or launch with `--gameplay=realistic`. Release the direction to cushion a pass and
+shield the ball with your body. Hold a direction to take the first touch into space.
+Double-tap a direction and hold the second press to sprint. A long run costs pace
+and pushes the ball further ahead. Tap fire as a pass arrives to play it first time.
+Keepers, restarts and airborne play use the existing routines.
+
+Run `--realistic-training` by itself to try those rules without game data. Move the
+blue player with the arrow keys or WASD. Tap Space to pass, hold to shoot, or press
+while approaching an opponent to slide. Tab switches between four against three
+and unopposed practice. R restarts a play, P pauses and Escape exits.
+
+For a gamepad, press a button with the window focused. The footer shows
+CONTROLE OK when a controller is available. Move with the left stick or
+D-pad, tap A or B to pass and hold to shoot. X restarts, Y toggles the
+defenders and Start pauses or resumes. Unplugging the last pad pauses play.
+
+With Emscripten on the path, `make WASM=1 TRAINING=1` builds a standalone
+browser version in `dist/training`. Serve that directory over HTTP. Each
+browser runs its own drill. F toggles full screen and Escape leaves full screen.
+If the browser blocks gamepad access on the LAN, the page offers a download
+of the self-contained HTML file to open locally.
+
+For a full offline match in the browser, build with `make WASM=1 LOCAL_MATCH=1`.
+Serve `dist/match` or open its standalone HTML file. Select the `assets` folder
+made by OpenSWOS Setup on the computer running the browser. The page reads
+the files into memory for this tab and starts the game with REALISTIC selected.
+Choose FRIENDLY, confirm the options, then CHOOSE TEAMS and PLAY FRIENDLY.
 
 **PC DOS SCREEN.** SWOS 2020's `--screen-mode` 0 (the PC's 320 x 200) and 1 (the Amiga's 336 x 272).
 Here the view belongs to the GAMEPLAY style: PC DOS plays in the 320 x 200 view, the others in the
