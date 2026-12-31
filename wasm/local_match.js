@@ -46,8 +46,8 @@ Module['preRun'].push(function chooseMatchAssets() {
     <p>Escolha a pasta <code>assets</code> criada pelo OpenSWOS Setup com sua cópia do SWOS 96/97.
        No menu do jogo, entre em <b>Friendly</b> e escolha os dois times.</p>
     <small>Mire com o analógico ou as setas. Segure A (Ctrl no teclado) e solte para passar.
-      Chute com B (X no teclado). Ajuste a assistência em Options → Settings → Gameplay →
-      Realistic Pass Assist. Selecione OFF para mirar livremente.</small>
+      Chute com B (X no teclado). Em Options → Settings → Gameplay, ajuste a força em
+      Realistic Pass Power e a assistência em Realistic Pass Assist. Selecione OFF para mirar livremente.</small>
     <input type="file" webkitdirectory multiple hidden>
     <button type="button">Escolher pasta assets</button>
     <small>Os arquivos ficam neste navegador. Nada é enviado ao servidor.</small>

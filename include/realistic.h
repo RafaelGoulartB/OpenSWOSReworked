@@ -10,6 +10,13 @@ typedef struct {
 } RealisticInput;
 
 enum { REAL_PASS_DEFAULT = 8, REAL_PASS_MAX_TICKS = 15 };
+enum { REAL_PASS_POWER_MIN = 80, REAL_PASS_POWER_DEFAULT = 110, REAL_PASS_POWER_MAX = 140,
+       REAL_PASS_POWER_STEP = 5 };
+static inline int Realistic_PassPowerOffset(int percent, int width)
+{
+    return (percent - REAL_PASS_POWER_MIN) * width / (REAL_PASS_POWER_MAX - REAL_PASS_POWER_MIN);
+}
+
 void Realistic_Sample(int player, RealisticInput input, int controls);
 int Realistic_Fire(TeamGeneralInfo *team, int16_t *counter);
 int Realistic_Pass(TeamGeneralInfo *team, Sprite *player);

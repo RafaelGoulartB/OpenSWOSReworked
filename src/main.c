@@ -880,6 +880,7 @@ int main(int argc, char **argv)
     opts.shade_step = 2;
     opts.dos_gameplay = 0;        /* default Amiga gameplay */
     opts.pass_assist = REAL_PASS_DEFAULT;
+    opts.pass_power = REAL_PASS_POWER_DEFAULT;
     opts.stick_deadzone = 25;     /* percent: about what the old per-axis threshold was */
     opts.latch_presses = 1;       /* a short fire press is never lost between two reads */
     /* SWOS 2020's CONTROLS MENU, menu look and MULTIPLAYER SETTINGS (agent A): as before them */

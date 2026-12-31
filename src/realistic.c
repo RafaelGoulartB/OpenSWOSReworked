@@ -270,9 +270,11 @@ int Realistic_Pass(TeamGeneralInfo *team, Sprite *player)
     flight.destX = ball->destX = ball->x.s.i + (int)round(2048 * flight.x);
     flight.destY = ball->destY = ball->y.s.i + (int)round(2048 * flight.y);
     ball->fullDirection = (int)round(atan2(d.x, -d.y) * (128.0 / kPi)) & 255;
-    /* 25 team polls/s. A tap rolls ~68 pitch units on neutral turf,
-     * a full 0.6 s hold ~327. Assistance never changes this speed. */
-    ball->speed = 1050 + 90 * (s->charge - 1);
+    /* Scale the release speed, keeping the 0.6 s charge cap and free-ball
+     * friction unchanged. 100% is the original REALISTIC charge curve. */
+    int power = g_arcadeOpts ? g_arcadeOpts->pass_power : REAL_PASS_POWER_DEFAULT;
+    int speed = 1050 + 90 * (s->charge - 1);
+    ball->speed = (speed * power + 50) / 100;
     s->charge = 0;
     ball->z.raw = ball->deltaZ.raw = 0;
     team->leftSpin = team->rightSpin = team->longPass = team->longSpinPass = 0;

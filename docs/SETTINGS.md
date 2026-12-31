@@ -89,6 +89,7 @@ style=amiga           ; amiga | dos | xbox | amiga60 | moon | realistic
                       ; option with 50 Hz physics, controlled touches and defensive cover.
                       ; Online matches use the host's style, AMIGA for a REALISTIC host.
 pass_assist=8         ; REALISTIC ground passes, degrees either side. 0 (manual) | 6 | 8 | 10
+pass_power=110        ; REALISTIC ground pass speed, 80 to 140 percent in steps of 5
 
 [graphics]
 clash_kits=true       ; SWOS 2020's GK/REF CLASH KITS (src/clash_kits.c): when either team
@@ -363,11 +364,18 @@ You can move immediately after release without curving or boosting the pass.
 In a match the assigned FIRE button also works for passes. If you assign FIRE
 to B, shoot with A. Space in a match still saves a highlight.
 
-In **OPTIONS → SETTINGS → GAMEPLAY → REALISTIC PASS ASSIST**, use left or
-right to choose OFF (manual), ±6°, ±8° (default) or ±10°. In the drill press
-Start or P and adjust with left or right. Both save `[gameplay] pass_assist`
-in `SWOS.ini`. Browser builds share that setting on the same origin when local
-storage is available.
+In **OPTIONS → SETTINGS → GAMEPLAY**, adjust **REALISTIC PASS POWER** and
+**REALISTIC PASS ASSIST**. In the drill, press Start or P to pause. Use up
+and down to select a setting and left and right to adjust it.
+
+- **Power** scales the ball's initial speed from 80% to 140% in steps of 5.
+  At the default of 110%, the same press gives 10% more speed than the
+  original 100% setting. The charge time and shot power stay the same.
+- **Assist** offers OFF (manual), ±6°, ±8° (default) and ±10°.
+
+Both menus save `pass_power` and `pass_assist` under `[gameplay]` in
+`SWOS.ini`. Browser builds share these settings on the same origin when
+local storage is available.
 
 Assistance picks the teammate closest to your aim within the selected angle.
 Distance breaks a tie. You still decide the power. Aim outside the cone or

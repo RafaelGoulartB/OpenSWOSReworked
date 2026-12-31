@@ -32,6 +32,7 @@
 #include "menu_system.h"
 #include "platform_sdl.h"
 #include "swos_settings.h"
+#include "realistic.h"
 #include "dos_mode.h"
 #include "dos_sound.h"
 #include "dos_music.h"
@@ -165,6 +166,7 @@ typedef struct {
     void (*show)(char *out, int32_t cap);
     void (*change)(int32_t dir);            /* +1: fire or right, -1: left */
     uint16_t    labelColor;                 /* its label's background, kLabel* (0: the page's grey) */
+    MenuEntryFn slider;                     /* optional track beside a right-aligned value */
 } Row;
 
 /* A label's background (settingsPage.json's labels are grey, 7): CONTROLS tells player 1's rows
@@ -233,6 +235,10 @@ static void settingsPage_OnInit(void)
     for (i = 0; i < n; i++) {
         const int32_t value = Page_label0 + 2 * i + 1;
         nav(value, i ? value - 2 : -1, i + 1 < n ? value + 2 : Page_exit);
+        MenuEntry *e = entry_at(value);
+        e->afterDrawCb = s_page->rows[i].slider;
+        if (e->afterDrawCb) e->stringFlags |= 0x4000;
+        else e->stringFlags &= ~0x4000;
     }
     nav(Page_exit, n ? Page_label0 + 2 * n - 1 : -1, -1);
     page_refresh();
@@ -529,7 +535,7 @@ _Static_assert(sizeof k_controlRows / sizeof k_controlRows[0] <= kRows, "a setti
 
 /* ===================================================================== VIDEO */
 
-static PlatformInitOptions s_none;      /* (no options published: nothing to show, nothing kept) */
+static PlatformInitOptions s_none = { .pass_power = REAL_PASS_POWER_DEFAULT };
 static PlatformInitOptions *O(void) { return g_arcadeOpts ? g_arcadeOpts : &s_none; }
 
 static void winmode_show(char *o, int32_t c)
@@ -903,6 +909,21 @@ static void assist_change(int32_t dir)
     note("REALISTIC ONLY. HOLD A TO PASS. B TO SHOOT");
 }
 
+static void power_show(char *o, int32_t c) { snprintf(o, (size_t)c, "%d%%", O()->pass_power); }
+static void power_change(int32_t dir)
+{
+    Settings_StepPassPower(O(), g_arcadeIniPath, dir);
+    note("REALISTIC PASS SPEED. DEFAULT 110%");
+}
+static void power_slider(MenuEntry *e)
+{
+    int x = e->x + 6, y = e->y + e->dwHeight / 2;
+    int pos = Realistic_PassPowerOffset(O()->pass_power, 84);
+    DrawMenuItemBackground(3, x, y - 1, 84, 3);
+    if (pos) DrawMenuItemBackground(14, x, y - 1, pos, 3);
+    DrawMenuItemBackground(2, x + pos - 1, y - 3, 3, 7);
+}
+
 static void viewer_apply(void)
 {
     extern void ReplayV2_ViewerConfigure(int32_t overlay, int32_t halfSpeed);
@@ -1048,6 +1069,7 @@ static void bgpads_change(int32_t dir)
 static const Row k_gameplayRows[] = {
     { "GAME STYLE",              style_show,    style_change },
     { "REALISTIC PASS ASSIST",   assist_show,   assist_change },
+    { "REALISTIC PASS POWER",    power_show,    power_change, .slider = power_slider },
     { "AUTO SAVE REPLAYS",       autosave_show, autosave_change },
     { "HIGHLIGHT DEFAULT SPEED", hlspeed_show,  hlspeed_change },
     { "FRAME INFO OVERLAY",      overlay_show,  overlay_change },
@@ -1679,6 +1701,17 @@ int SettingsMenus_SelfTest(void)
         assist_show(v, sizeof v);
         if (O()->pass_assist != 10 || strcmp(v, "+/- 10 DEG")) fails++;
         O()->pass_assist = saved;
+        saved = O()->pass_power;
+        O()->pass_power = REAL_PASS_POWER_DEFAULT;
+        power_show(v, sizeof v);
+        if (strcmp(v, "110%") || Realistic_PassPowerOffset(O()->pass_power, 84) != 42) fails++;
+        power_change(-1);
+        if (O()->pass_power != 105) fails++;
+        for (int i = 0; i < 20; i++) power_change(1);
+        if (O()->pass_power != 140 || Realistic_PassPowerOffset(O()->pass_power, 84) != 84) fails++;
+        for (int i = 0; i < 20; i++) power_change(-1);
+        if (O()->pass_power != 80 || Realistic_PassPowerOffset(O()->pass_power, 84) != 0) fails++;
+        O()->pass_power = saved;
         g_arcadeIniPath = path;
     }
     for (size_t p = 0; p < sizeof pages / sizeof pages[0]; p++) {
