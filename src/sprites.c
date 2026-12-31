@@ -12,6 +12,7 @@
 #include "deterministic.h"
 #ifdef SWOS_SDL_BUILD
 #include "swos_types.h"
+#include "realistic.h"
 #endif
 
 /* ---- Blitter register write macros ----
@@ -2114,6 +2115,15 @@ void DarkenRectangle(uint16_t spriteIndex, int16_t x, int16_t y)
     DrawSpriteClipped(spr, x, y);
 }
 
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+static void passArrowPixel(int x, int y)
+{
+    uint8_t *fb = (uint8_t *)_frontbufferBasePtr;
+    if (fb && x >= 0 && x < _screen_width && y >= 0 && y < _screen_height)
+        fb[y * FRONTBUFFER_ROW_STRIDE_BYTES + x] = 2; /* match white */
+}
+#endif
+
 /* ================================================================
  * DrawQueuedSprites  (SWOS2.s line 6971)
  *
@@ -2138,6 +2148,10 @@ void DrawQueuedSprites(void)
     if (SIM_ONLY())
         return;
     uint8_t *a2 = (uint8_t *)_renderStackPtr;
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+    extern Sprite _ballSprite;
+    int ballDrawn = 0, bx = 0, by = 0;
+#endif
 #ifdef SWOS_SDL_BUILD
     { extern void ModHooks_SpritesBegin(void); ModHooks_SpritesBegin(); }   /* (a mod's: mod_hooks.h) */
     for (int32_t i = 0; i < s_outsideCount; i++) {
@@ -2216,6 +2230,13 @@ void DrawQueuedSprites(void)
         }
 #endif
 
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+        if (a4 == &_ballSprite && Realistic_Live()) {
+            ballDrawn = 1;
+            bx = d1 + _menu_draw_x_offset + a0->pixWidth / 2;
+            by = d2 + a0->nlines / 2;
+        }
+#endif
         /* Check if a4 is a player sprite (teamNumber 1 or 2).
          * Original asm used address range check (goalie1Sprite..bottomCornerLeftPositions),
          * but sprites moved from asm to C data sections so addresses are no longer contiguous. */
@@ -2268,6 +2289,10 @@ void DrawQueuedSprites(void)
             _frontbufferBasePtr = savedFbBase;
 #endif
     }
+#if defined(SWOS_SDL_BUILD) && !defined(SWOS_DET_PROBE)
+    /* Use the actual ball centre, but keep the guide above the carrier. */
+    if (ballDrawn) Realistic_DrawPassArrow(bx, by, passArrowPixel);
+#endif
 #ifdef SWOS_SDL_BUILD
     { extern void ModHooks_SpritesEnd(void); ModHooks_SpritesEnd(); }   /* (a mod's: mod_hooks.h) */
 #endif

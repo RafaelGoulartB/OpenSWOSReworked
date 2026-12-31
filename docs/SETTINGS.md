@@ -348,7 +348,9 @@ For a ground pass in open play, aim with the left stick. Small changes within a
 single movement direction affect the ball's path through the full 360°. The D-pad
 and keys give eight directions. Leave the stick centred to pass the way the player
 faces. Tap for a short pass or hold for more power, up to about 0.6 seconds.
-Release to pass. Release just before receiving the ball to play it first time.
+While you hold the button in possession, a short white arrow by the ball shows
+the pass direction, including any aim assistance. Release to pass. Release
+just before receiving the ball to play it first time.
 You can move immediately after release without curving or boosting the pass.
 
 | Default control | Pass | Shoot |

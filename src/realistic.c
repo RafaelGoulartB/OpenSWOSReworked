@@ -200,34 +200,83 @@ static Sprite *alignedPlayer(TeamGeneralInfo *team, Sprite *passer, double x, do
     return target;
 }
 
+/* The guide and the kick resolve the same stick sample, facing and cone.
+ * Looking ahead must not nominate a receiver or change the ball. */
+typedef struct {
+    double x, y;
+    Sprite *target;
+} PassDirection;
+
+static PassDirection passDirection(TeamGeneralInfo *team, Sprite *player, RealisticInput aim)
+{
+    double x = aim.x, y = aim.y;
+    if (!x && !y) {
+        x = xdir[player->direction & 7];
+        y = ydir[player->direction & 7];
+    }
+    Sprite *target = alignedPlayer(team, player, x, y);
+    if (target) {
+        x = target->x.raw - _ballSprite.x.raw;
+        y = target->y.raw - _ballSprite.y.raw;
+    }
+    double length = sqrt(x * x + y * y);
+    return (PassDirection){x / length, y / length, target};
+}
+
+/* One dot per pixel on the longer axis, even at shallow angles. */
+static void arrowStroke(int x, int y, int dx, int dy, void (*dot)(int, int))
+{
+    int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+    for (int i = 1; i <= steps; i++)
+        dot(x + (int)round((double)i * dx / steps), y + (int)round((double)i * dy / steps));
+}
+
+void Realistic_DrawPassArrow(int bx, int by, void (*dot)(int, int))
+{
+    TeamGeneralInfo *team = possession.team;
+    if (!Realistic_Live() || !team || !team->playerNumber || !outfielder(possession.player) ||
+        team->resetControls || _inSubstitutesMenu || _ballSprite.z.s.i > 4) return;
+    const Buttons *b = &buttons[team->playerNumber == 2];
+    if (!b->down || b->shot || b->last.shot) return;
+
+    PassDirection d = passDirection(team, possession.player, b->last);
+    /* Leave a gap at the ball. If aiming through the carrier, slide the
+     * arrow along the same ray until it clears the player and marker. */
+    int px = possession.player->x.s.i - _ballSprite.x.s.i;
+    int py = possession.player->y.s.i - _ballSprite.y.s.i + 2;
+    int start = 6;
+    for (int i = start; i <= start + 12; i++) {
+        double y = i * d.y - py;
+        if (fabs(i * d.x - px) <= 6 && y >= -25 && y <= 2) start = i + 1;
+    }
+    int tx = (int)round((start + 12) * d.x), ty = (int)round((start + 12) * d.y);
+    dot(bx + tx, by + ty);
+    arrowStroke(bx + tx, by + ty, (int)round(start * d.x) - tx, (int)round(start * d.y) - ty, dot);
+    for (int wing = -1; wing <= 1; wing += 2)
+        arrowStroke(bx + tx, by + ty, (int)round(-3.5 * d.x - wing * 2.5 * d.y),
+                    (int)round(-3.5 * d.y + wing * 2.5 * d.x), dot);
+}
+
 int Realistic_Pass(TeamGeneralInfo *team, Sprite *player)
 {
     if (!team->playerNumber || !outfielder(player)) return 0;
     Side *s = side(team);
     if (!s->charge) return 0;
     Sprite *ball = &_ballSprite;
-    double x = s->aim.x, y = s->aim.y;
-    if (!x && !y) {
-        x = xdir[player->direction & 7];
-        y = ydir[player->direction & 7];
-    }
+    PassDirection d = passDirection(team, player, s->aim);
     clearTarget(team);
-    Sprite *target = alignedPlayer(team, player, x, y);
-    if (target) {
+    if (d.target) {
         team->passingBall = team->passingToPlayer = 1;
-        team->passToPlayerPtr = target;
-        x = target->x.raw - ball->x.raw;
-        y = target->y.raw - ball->y.raw;
+        team->passToPlayerPtr = d.target;
     }
-    double length = sqrt(x * x + y * y);
     flight.passer = player;
-    flight.x = x / length;
-    flight.y = y / length;
+    flight.x = d.x;
+    flight.y = d.y;
     /* Keep a normal, off-pitch destination for collisions and the AI.
      * Only the heading metadata is quantised to the engine's compass. */
     flight.destX = ball->destX = ball->x.s.i + (int)round(2048 * flight.x);
     flight.destY = ball->destY = ball->y.s.i + (int)round(2048 * flight.y);
-    ball->fullDirection = (int)round(atan2(x, -y) * (128.0 / kPi)) & 255;
+    ball->fullDirection = (int)round(atan2(d.x, -d.y) * (128.0 / kPi)) & 255;
     /* 25 team polls/s. A tap rolls ~68 pitch units on neutral turf,
      * a full 0.6 s hold ~327. Assistance never changes this speed. */
     ball->speed = 1050 + 90 * (s->charge - 1);
