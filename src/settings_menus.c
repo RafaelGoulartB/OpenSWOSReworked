@@ -891,6 +891,18 @@ static void style_change(int32_t dir)
         note("OFFLINE ONLY. DOUBLE TAP A DIRECTION TO SPRINT");
 }
 
+static void assist_show(char *o, int32_t c)
+{
+    int degrees = O()->pass_assist;
+    if (degrees) snprintf(o, (size_t)c, "+/- %d DEG", degrees);
+    else snprintf(o, (size_t)c, "OFF (MANUAL)");
+}
+static void assist_change(int32_t dir)
+{
+    Settings_StepPassAssist(O(), g_arcadeIniPath, dir);
+    note("REALISTIC ONLY. HOLD A TO PASS. B TO SHOOT");
+}
+
 static void viewer_apply(void)
 {
     extern void ReplayV2_ViewerConfigure(int32_t overlay, int32_t halfSpeed);
@@ -1035,6 +1047,7 @@ static void bgpads_change(int32_t dir)
 
 static const Row k_gameplayRows[] = {
     { "GAME STYLE",              style_show,    style_change },
+    { "REALISTIC PASS ASSIST",   assist_show,   assist_change },
     { "AUTO SAVE REPLAYS",       autosave_show, autosave_change },
     { "HIGHLIGHT DEFAULT SPEED", hlspeed_show,  hlspeed_change },
     { "FRAME INFO OVERLAY",      overlay_show,  overlay_change },
@@ -1652,6 +1665,22 @@ int SettingsMenus_SelfTest(void)
                                          &k_displayPage, &k_rulesPage };
     int fails = 0;
     SettingsMenus_Init();
+    {
+        /* Exercise the actual row without writing a player's settings. */
+        int saved = O()->pass_assist;
+        const char *path = g_arcadeIniPath;
+        g_arcadeIniPath = NULL;
+        O()->pass_assist = 10;
+        assist_change(1);
+        char v[kValueLen];
+        assist_show(v, sizeof v);
+        if (O()->pass_assist != 0 || strcmp(v, "OFF (MANUAL)")) fails++;
+        assist_change(-1);
+        assist_show(v, sizeof v);
+        if (O()->pass_assist != 10 || strcmp(v, "+/- 10 DEG")) fails++;
+        O()->pass_assist = saved;
+        g_arcadeIniPath = path;
+    }
     for (size_t p = 0; p < sizeof pages / sizeof pages[0]; p++) {
         if (pages[p]->count > kRows) {
             fprintf(stderr, "[settings-selftest] FAIL: %s has %d rows, the page %d\n",

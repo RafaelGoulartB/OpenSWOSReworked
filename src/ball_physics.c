@@ -7,6 +7,7 @@
 #include "ball_physics.h"
 #include "dos_sound.h"
 #include "math68k.h"       /* CalculateDeltaXAndY: uint16_t, 0xFFFF = no movement */
+#include "realistic.h"
 
 /* Sprite image constants */
 #define SPR_BALL_SHADOW             1069
@@ -610,7 +611,11 @@ has_picture:
          * arm64 (macOS) it saw 65535, took the >= 0 branch and wrote the ball's
          * fullDirection on every frame the ball was still. Two peers on the two
          * platforms desynced on frame 1 of the first netplay match between them. */
-        uint16_t rawDir = CalculateDeltaXAndY(destX, destY, srcX, srcY, speed, &outDX, &outDY);
+        uint16_t rawDir;
+        if (Realistic_Live() && Realistic_PassMotion(ball, &outDX, &outDY))
+            rawDir = ball->fullDirection;
+        else
+            rawDir = CalculateDeltaXAndY(destX, destY, srcX, srcY, speed, &outDX, &outDY);
         int16_t dir = (int16_t)rawDir;
 
         ball->deltaX.raw = (int32_t)outDX;

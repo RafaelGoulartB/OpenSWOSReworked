@@ -88,6 +88,7 @@ style=amiga           ; amiga | dos | xbox | amiga60 | moon | realistic
                       ; (60FPS) or MOON SOCCER (section 10). REALISTIC is an offline
                       ; option with 50 Hz physics, controlled touches and defensive cover.
                       ; Online matches use the host's style, AMIGA for a REALISTIC host.
+pass_assist=8         ; REALISTIC ground passes, degrees either side. 0 (manual) | 6 | 8 | 10
 
 [graphics]
 clash_kits=true       ; SWOS 2020's GK/REF CLASH KITS (src/clash_kits.c): when either team
@@ -209,7 +210,7 @@ keeps MULTIPLAYER off. Every tweak is off online and in the test rigs.
                           PC-only extra; the Amiga look is the default.
 --gameplay=<amiga|dos|xbox|amiga60|moon|realistic>  The gameplay style, as [gameplay] style.
 --realistic-training     Launch the standalone possession drill with synthetic teams.
---realistic-selftest     Check movement, receiving, challenges and defensive positioning.
+--realistic-selftest     Check movement, receiving, passing, shooting and defensive play.
 --dos-gameplay=<on|off>   DOS gameplay tuning — 70 FPS physics/timer rates
                           instead of the Amiga's 50. Default: off. (--gameplay=dos)
 --dos-dir=<folder>        Folder under bin/ to load the DOS assets from.
@@ -340,17 +341,44 @@ the swaps.
 or launch with `--gameplay=realistic`. Release the direction to cushion a pass and
 shield the ball with your body. Hold a direction to take the first touch into space.
 Double-tap a direction and hold the second press to sprint. A long run costs pace
-and pushes the ball further ahead. Tap fire as a pass arrives to play it first time.
-Keepers, restarts and airborne play use the existing routines.
+and pushes the ball further ahead. Keepers, restarts, aerial play and tackles
+keep their usual controls.
+
+For a ground pass in open play, aim with the left stick. Small changes within a
+single movement direction affect the ball's path through the full 360°. The D-pad
+and keys give eight directions. Leave the stick centred to pass the way the player
+faces. Tap for a short pass or hold for more power, up to about 0.6 seconds.
+Release to pass. Release just before receiving the ball to play it first time.
+You can move immediately after release without curving or boosting the pass.
+
+| Default control | Pass | Shoot |
+| --- | --- | --- |
+| Gamepad, match or drill | A (button 0) | B (button 1) |
+| Match keyboard | Ctrl or Enter | X |
+| Second keyboard player, when enabled | Left Shift | E |
+| Drill keyboard | Space, Left Ctrl or Enter | X |
+
+In a match the assigned FIRE button also works for passes. If you assign FIRE
+to B, shoot with A. Space in a match still saves a highlight.
+
+In **OPTIONS → SETTINGS → GAMEPLAY → REALISTIC PASS ASSIST**, use left or
+right to choose OFF (manual), ±6°, ±8° (default) or ±10°. In the drill press
+Start or P and adjust with left or right. Both save `[gameplay] pass_assist`
+in `SWOS.ini`. Browser builds share that setting on the same origin when local
+storage is available.
+
+Assistance picks the teammate closest to your aim within the selected angle.
+Distance breaks a tie. You still decide the power. Aim outside the cone or
+select OFF to play into a gap or ahead of a runner without choosing a receiver.
 
 Run `--realistic-training` by itself to try those rules without game data. Move the
-blue player with the arrow keys or WASD. Tap Space to pass, hold to shoot, or press
-while approaching an opponent to slide. Tab switches between four against three
-and unopposed practice. R restarts a play, P pauses and Escape exits.
+blue player with the arrow keys or WASD. Press Space while approaching an opponent
+to slide. Tab switches between four against three and unopposed practice.
+R restarts a play, P pauses or resumes and Escape exits.
 
 For a gamepad, press a button with the window focused. The footer shows
 CONTROLE OK when a controller is available. Move with the left stick or
-D-pad, tap A or B to pass and hold to shoot. X restarts, Y toggles the
+D-pad. X restarts, Y toggles the
 defenders and Start pauses or resumes. Unplugging the last pad pauses play.
 
 With Emscripten on the path, `make WASM=1 TRAINING=1` builds a standalone

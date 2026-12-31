@@ -738,9 +738,6 @@ static void std_early_lines(void) {}
 
 int main(int argc, char **argv)
 {
-#ifdef SWOS_TRAINING_WEB
-    return Realistic_Training(0);
-#endif
 #ifdef __amigaos4__
     /* Everything the start-up says before SWOS.log is opened below (the player's folder, SWOS.ini's
      * path ...) would land on the Shell. On OS4 the log's place is known at once -- PROGDIR:userdata
@@ -760,9 +757,8 @@ int main(int argc, char **argv)
 #endif
     std_streams();
 #ifndef SWOS_DET_PROBE
-    if (argc == 2 && (!strcmp(argv[1], "--realistic-training") || !strcmp(argv[1], "--realistic-selftest"))) {
-        return Realistic_Training(!strcmp(argv[1], "--realistic-selftest"));
-    }
+    if (argc == 2 && !strcmp(argv[1], "--realistic-selftest"))
+        return Realistic_Training(1);
 #endif
     note_self(argv);                    /* (Main_Relaunch: the mods screen's restart) */
     /* Line-buffer stdout. Every self-test and harness in here reports progress
@@ -883,6 +879,7 @@ int main(int argc, char **argv)
     opts.hair_shading = 1;
     opts.shade_step = 2;
     opts.dos_gameplay = 0;        /* default Amiga gameplay */
+    opts.pass_assist = REAL_PASS_DEFAULT;
     opts.stick_deadzone = 25;     /* percent: about what the old per-axis threshold was */
     opts.latch_presses = 1;       /* a short fire press is never lost between two reads */
     /* SWOS 2020's CONTROLS MENU, menu look and MULTIPLAYER SETTINGS (agent A): as before them */
@@ -983,6 +980,19 @@ int main(int argc, char **argv)
      * settings (game rules) can be written straight back to SWOS.ini. */
     { extern PlatformInitOptions *g_arcadeOpts; extern const char *g_arcadeIniPath;
       g_arcadeOpts = &opts; g_arcadeIniPath = ini_path; }
+
+#ifndef SWOS_DET_PROBE
+#ifndef SWOS_TRAINING_WEB
+    if (argc == 2 && !strcmp(argv[1], "--realistic-training"))
+#endif
+    {
+        extern void InputSDL_SetStickDeadzone(int percent);
+        extern void InputSDL_Configure(const PlatformInitOptions *o);
+        InputSDL_SetStickDeadzone(opts.stick_deadzone);
+        InputSDL_Configure(&opts);
+        return Realistic_Training(0);
+    }
+#endif
 
     /* 3) CLI overrides INI (highest precedence — explicit user intent). */
 #if SWOS_ONLINE_CLIENT
