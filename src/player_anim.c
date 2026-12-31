@@ -162,6 +162,17 @@ static void setNextPlayerFrame(Sprite *s)
         }                                                \
     } while (0)
 
+/* Preview the exact step for a moving ball's contact test, including
+ * braking at the destination and the fractional part retained there. */
+void PlayerStepDelta(const Sprite *p, int32_t *dx, int32_t *dy)
+{
+    FixedPoint x = p->x, y = p->y, vx = p->deltaX, vy = p->deltaY;
+    clampAxis(x, vx, p->destX);
+    clampAxis(y, vy, p->destY);
+    *dx = x.raw - p->x.raw;
+    *dy = y.raw - p->y.raw;
+}
+
 /* ================================================================
  * movePlayer  (SWOS2.s line 9645)
  *
